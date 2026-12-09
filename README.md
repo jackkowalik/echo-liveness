@@ -91,7 +91,6 @@ Collapsed at the bottom of the page:
 
 - **Data from more people and devices**, including Android, and attacks designed to beat the current rules: stiffer cards held steadily at face distance, tablets moved on a stand, curved prints.
 - **A better phone-motion measure** that still passes when the user's hand moves along with their head.
-- **Server-issued chirp challenge.** The backend sends a random pattern of frequency hops and timing at the start of a check, so a recording made earlier can't pass.
 - **Shape from two speakers.** Alternating the top and bottom speakers gives two views of the face from different heights.
 - **Echo-phase micro-motion on still devices** (laptops, desktops), where breathing is visible.
 - **Native mobile app** with direct access to individual microphones and speakers.
