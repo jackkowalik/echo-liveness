@@ -4,7 +4,7 @@ Acoustic face liveness in the browser. The phone plays a chirp, the microphone r
 
 **Demo:** https://jackkowalik.github.io/echo-liveness/ (open it on a phone, turn the volume up)
 
-This is an experiment. It has been tested on one person and one phone (iPhone, Safari), and it has not been evaluated against iBeta, ISO/IEC 30107-3 or any other presentation attack detection standard. It is meant as one component of a presentation attack detection stack, mostly relevant to simple 2D attacks, and should not be used as the only liveness check in a real identity flow.
+This is an experiment and has been tested on one person and one phone (iPhone, Safari), and it has not been evaluated against iBeta, ISO/IEC 30107-3 or any other presentation attack detection standard. It is meant as one component of a presentation attack detection stack, mostly relevant to simple 2D attacks, and should not be used as the only liveness check in a real identity flow.
 
 ## How the check works
 
@@ -22,12 +22,6 @@ Three rules decide the result:
 | Something moved on its own | echo velocity left after removing phone motion, strongest distances | > 13 mm/s | a video on a screen (the face in the video moves, the screen doesn't), a still photo |
 | Not explained by the phone | share of the echo movement the accelerometer explains | < 65% | waving the phone at a screen or photo to fake movement |
 | At face distance | echo-weighted distance of the independently moving thing | ≥ 19 cm | most printed photos: paper reflects like a mirror and only echoes back strongly when held close |
-
-There is no machine learning. The thresholds are in **Research tools → Settings**.
-
-## Results so far
-
-All from one person, one iPhone, one room, in one day. Thresholds were tuned on the same data, so expect worse on new people and devices.
 
 **Movement session** (handheld, 6 s per recording, 8 recordings per type):
 
@@ -107,11 +101,11 @@ Collapsed at the bottom of the page:
 - X. Zhang et al., "SonarGuard2: Ultrasonic Face Liveness Detection Based on Adaptive Doppler Effect Feature Extraction," Interspeech 2025.
 - W. Wang, A. X. Liu and K. Sun, "Device-free Gesture Tracking Using Acoustic Signals" (LLAP), MobiCom 2016, for phase-based motion tracking with phones.
 
-This project is an independent implementation and is not affiliated with any vendor.
+This project is an independent implementation.
 
 ## Contributing
 
-Issues and pull requests are welcome, especially results from devices and people that haven't been tested. Include the device, browser and OS version. **Save JSON** gives a file with the recording, parameters and motion data, but note that it is a raw audio recording of the room.
+Issues and pull requests are welcome, especially results from devices and people that haven't been tested. Include the device, browser and OS version. **Save JSON** gives a file with the recording, parameters and motion data, but note that it is a raw audio recording of the room at that time.
 
 ## License
 
