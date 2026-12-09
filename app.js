@@ -38,15 +38,82 @@
       rmax: num('rmax') / 100,
       thr: num('thr'),
       minSnr: num('minSnr'),
+      speaker: $('speaker').value,
     };
   }
   // Anything that changes the transmitted signal or its level invalidates calibration.
-  const calKey = (p) => [p.fs, p.f0, p.f1, p.dur, p.period, p.vol].join('|');
+  const calKey = (p) => [p.fs, p.f0, p.f1, p.dur, p.vol, p.speaker].join('|');
+
+  // ---------- upload to the dev server (server.py); silently off on GitHub Pages ----------
+
+  state.uploadOn = false;
+  fetch('api/ping', { cache: 'no-store' })
+    .then((r) => r.ok && r.json())
+    .then((j) => {
+      if (j && j.ok) {
+        state.uploadOn = true;
+        $('uploadNote').textContent = 'Connected to dev server: every Calibrate, Measure and Hold is saved on the PC.';
+      }
+    })
+    .catch(() => {});
+
+  function f32b64(arr) {
+    const b = new Uint8Array(Float32Array.from(arr).buffer);
+    let s = '';
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  function buildPayload(kind, p, r, a) {
+    return {
+      kind,
+      created: new Date().toISOString(),
+      label: $('label').value,
+      userAgent: navigator.userAgent,
+      micSettings: state.stream.getAudioTracks()[0].getSettings(),
+      encoding: 'arrays are base64 little-endian float32',
+      params: p,
+      call: a ? a.call : null,
+      metrics: a ? a.m : null,
+      count: r.anchors.length,
+      anchors: r.anchors,
+      pre: PRE,
+      peakSample: r.peakSample,
+      profileRe: f32b64(r.avg.re),
+      profileIm: f32b64(r.avg.im),
+      calibrationRe: state.cal ? f32b64(state.cal.avg.re) : null,
+      calibrationIm: state.cal ? f32b64(state.cal.avg.im) : null,
+      recording: f32b64(r.rec),
+      // chirp k left the speaker at playStartPerfMs + k * period / fs * 1000 (+ fixed output latency)
+      playStartPerfMs: r.playStartPerfMs,
+      outputLatency: state.ctx.outputLatency ?? null,
+      baseLatency: state.ctx.baseLatency ?? null,
+      motion: r.motion
+        ? { columns: MOTION_COLUMNS, rows: r.motion.map((row) => row.map((v) => (v == null ? null : +(+v).toFixed(5)))) }
+        : null,
+    };
+  }
+
+  async function upload(payload) {
+    if (!state.uploadOn) return '';
+    try {
+      const res = await fetch('api/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const j = await res.json();
+      return j.saved ? ` Saved ${j.saved}.` : ' Upload failed.';
+    } catch (e) {
+      return ' Upload failed: ' + e.message;
+    }
+  }
 
   const setStatus = (msg) => { $('status').textContent = msg; };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function enableMic() {
+    if (state.ctx) return;
     if (!window.isSecureContext) {
       setStatus('Mic needs HTTPS or localhost. Open this page over https:// or from localhost.');
       return;
@@ -110,14 +177,28 @@
     $('btnCal').disabled = false;
     $('btnMeasure').disabled = false;
     $('btnLive').disabled = false;
+    $('btnHold').disabled = false;
+    $('btnCheck').disabled = false;
     setStatus('Mic on. Clear the space in front of the device, then calibrate.');
   }
 
   // Play the chirp sequence once and return everything the mic heard meanwhile.
   async function playAndRecord(seq, vol, lead = 0.25, tail = 0.25) {
     const ctx = state.ctx;
-    const buf = ctx.createBuffer(1, seq.length, ctx.sampleRate);
-    buf.copyToChannel(seq, 0);
+    // Phones with stereo speakers play mono through both, which gives two direct paths.
+    // 'left' / 'right' puts the chirp in one channel only so one speaker plays it.
+    // `seq` is either one Float32Array, or {L, R} for alternate mode (one chirp per speaker in turn).
+    const spk = $('speaker').value;
+    let buf;
+    if (seq.L) {
+      buf = ctx.createBuffer(2, seq.L.length, ctx.sampleRate);
+      buf.copyToChannel(seq.L, 0);
+      buf.copyToChannel(seq.R, 1);
+      seq = seq.L;
+    } else {
+      buf = ctx.createBuffer(spk === 'both' ? 1 : 2, seq.length, ctx.sampleRate);
+      buf.copyToChannel(seq, spk === 'right' ? 1 : 0);
+    }
     const node = ctx.createBufferSource();
     node.buffer = buf;
     const g = ctx.createGain();
@@ -126,7 +207,13 @@
 
     state.chunks = [];
     state.recording = true;
-    node.start(ctx.currentTime + lead);
+    const startCtx = ctx.currentTime + lead;
+    node.start(startCtx);
+    // map the audio clock to performance.now() so motion-sensor samples can be lined up with chirps
+    const ts = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : null;
+    const playStartPerfMs = ts && ts.performanceTime
+      ? ts.performanceTime + (startCtx - ts.contextTime) * 1000
+      : performance.now() + lead * 1000;
     await sleep((lead + seq.length / ctx.sampleRate + tail) * 1000);
     state.recording = false;
 
@@ -134,23 +221,82 @@
     const rec = new Float32Array(total);
     let o = 0;
     for (const c of state.chunks) { rec.set(c, o); o += c.length; }
-    return rec;
+    return { rec, playStartPerfMs };
   }
+
+  // ---------- motion sensors (gyroscope, accelerometer, orientation) ----------
+
+  state.motionOn = false;
+  state.motionRec = null; // array of samples while a Hold is recording
+  state.orient = { alpha: null, beta: null, gamma: null };
+
+  async function enableMotion() {
+    if (state.motionOn) return;
+    try {
+      if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) {
+        const r = await DeviceMotionEvent.requestPermission(); // iOS: must come from a tap
+        if (r !== 'granted') { setStatus('Motion permission denied.'); return; }
+        if (DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission();
+      }
+    } catch (e) {
+      setStatus('Motion permission failed: ' + e.message);
+      return;
+    }
+    window.addEventListener('deviceorientation', (e) => {
+      state.orient = { alpha: e.alpha, beta: e.beta, gamma: e.gamma };
+    });
+    let count = 0;
+    const t0 = performance.now();
+    window.addEventListener('devicemotion', (e) => {
+      count++;
+      if (!state.motionRec) return;
+      const a = e.acceleration || {}, g = e.accelerationIncludingGravity || {}, r = e.rotationRate || {};
+      const o = state.orient;
+      state.motionRec.push([
+        performance.now(), a.x, a.y, a.z, g.x, g.y, g.z, r.alpha, r.beta, r.gamma, o.alpha, o.beta, o.gamma,
+      ]);
+    });
+    state.motionOn = true;
+    $('btnMotion').disabled = true;
+    setTimeout(() => {
+      const hz = count / ((performance.now() - t0) / 1000);
+      $('btnMotion').textContent = hz > 1 ? `Motion on (${hz.toFixed(0)} Hz)` : 'Motion: no data';
+      if (hz <= 1) setStatus('No motion data. This device or browser may not have the sensors.');
+    }, 1500);
+  }
+  const MOTION_COLUMNS = ['tMs', 'accX', 'accY', 'accZ', 'accGX', 'accGY', 'accGZ',
+    'rotAlpha', 'rotBeta', 'rotGamma', 'orientAlpha', 'orientBeta', 'orientGamma'];
 
   async function runOnce(p, count, lead, tail) {
     const chirp = DSP.makeChirp(p.fs, p.f0, p.f1, p.dur);
+    const alt = p.speaker === 'alt';
+    if (alt && count % 2) count++; // keep L/R pairs complete
     const seq = DSP.makeSequence(chirp, count, p.period);
-    const rec = await playAndRecord(seq, p.vol, lead, tail);
+    let play = seq;
+    if (alt) {
+      // even chirps on the left (bottom) speaker, odd chirps on the right (top earpiece)
+      const L = new Float32Array(seq.length), R = new Float32Array(seq.length);
+      for (let c = 0; c < count; c++) (c % 2 ? R : L).set(chirp, c * p.period);
+      play = { L, R };
+    }
+    const { rec, playStartPerfMs } = await playAndRecord(play, p.vol, lead, tail);
     if (rec.length < seq.length) throw new Error('Recording came back short; is the mic muted?');
 
     let peakSample = 0;
     for (let i = 0; i < rec.length; i++) peakSample = Math.max(peakSample, Math.abs(rec[i]));
 
     const corr = DSP.analyticXcorr(rec, chirp);
-    const anchors = DSP.findAnchors(DSP.magnitude(corr.re, corr.im), count, p.period);
+    let anchors = DSP.findAnchors(DSP.magnitude(corr.re, corr.im), count, p.period);
+    if (alt) {
+      // the earpiece's direct path is weak and messy, so time its chirps from the bottom-speaker
+      // chirp before it (same buffer, so the spacing is exact)
+      anchors = anchors.map((a, c) => (c % 2 ? anchors[c - 1] + p.period : a));
+    }
     const len = Math.ceil(DSP.distanceToLag(Math.max(p.rmax, 0.3) + 0.3, p.fs, p.spacingM)) + 1;
-    const { avg, perChirp } = DSP.extractProfiles(corr, anchors, PRE, len);
-    return { chirp, rec, anchors, avg, perChirp, peakSample };
+    // on-screen profile uses the bottom speaker only in alternate mode; the upload has everything
+    const shown = alt ? anchors.filter((_, c) => c % 2 === 0) : anchors;
+    const { avg, perChirp } = DSP.extractProfiles(corr, shown, PRE, len);
+    return { chirp, rec, anchors, avg, perChirp, peakSample, playStartPerfMs, alternate: alt };
   }
 
   async function calibrate() {
@@ -165,8 +311,9 @@
       drawResponse(resp, p);
       const clip = r.peakSample > 0.98 ? ' The mic clipped; lower the volume and calibrate again.' : '';
       const quiet = r.peakSample < 0.01 ? ' The mic barely heard the chirp; raise the volume.' : '';
-      setStatus('Calibrated. Now hold paper or your face in front and press Measure.' + clip + quiet);
       drawProfile(r.avg, null, p, null);
+      const up = await upload(buildPayload('cal', p, r, null));
+      setStatus('Calibrated. Now hold paper or your face in front and press Measure.' + clip + quiet + up);
     } catch (e) {
       setStatus('Calibration failed: ' + e.message);
     }
@@ -214,13 +361,250 @@
       showVerdict(a);
       drawProfile(r.avg, a.mag, p, a.m);
       logRow(a);
-      state.last = { params: p, label: $('label').value, metrics: a.m, call: a.call, run: r, cal: state.cal };
+      state.last = buildPayload('measure', p, r, a);
       $('btnSave').disabled = false;
-      setStatus(a.hasCal ? 'Done.' : 'Done, but calibrate first for a meaningful result.');
+      const up = await upload(state.last);
+      setStatus((a.hasCal ? 'Done.' : 'Done, but calibrate first for a meaningful result.') + up);
     } catch (e) {
       setStatus('Measurement failed: ' + e.message);
     }
     state.busy = false;
+  }
+
+  // A continuous chirp train (about 20 per second) for micro-motion analysed offline.
+  // The spacing grows with the chirp length so chirps never overlap.
+  // `post(r, p)` may return extra fields to save with the upload (e.g. the liveness decision).
+  // With opts.background the upload isn't awaited, so the caller can show its result straight away.
+  async function recordHold(secs, extra, post, opts = {}) {
+    const base = params();
+    const periodS = Math.max(0.05, base.dur + 0.03);
+    const p = { ...base, period: Math.round(periodS * base.fs), count: Math.round(secs / periodS) };
+    state.motionRec = state.motionOn ? [] : null;
+    let r;
+    try {
+      r = await runOnce(p, p.count);
+    } finally {
+      r && (r.motion = state.motionRec);
+      state.motionRec = null;
+    }
+    const a = analyse(r, p);
+    showVerdict(a);
+    drawProfile(r.avg, a.mag, p, a.m);
+    logRow(a);
+    state.lastRun = { r, p };
+    state.last = { ...buildPayload('hold', p, r, a), ...(extra || {}), ...((post && post(r, p)) || {}) };
+    $('btnSave').disabled = false;
+    const mot = r.motion ? ` Motion samples: ${r.motion.length}.` : ' No motion data.';
+    if (opts.background) {
+      upload(state.last).then((up) => up && setStatus('Check saved.' + mot + up));
+      return mot;
+    }
+    return mot + (await upload(state.last));
+  }
+
+  async function hold() {
+    if (state.busy) return;
+    state.busy = true;
+    setStatus('Recording 10 s. Hold still and breathe normally.');
+    try {
+      setStatus('Hold done.' + (await recordHold(10)));
+    } catch (e) {
+      setStatus('Hold failed: ' + e.message);
+    }
+    state.busy = false;
+  }
+
+  // ---------- liveness check: movement challenge + motion sensors ----------
+  // The user moves their head toward the phone and back. A real face makes the echo move in a way
+  // the phone's own motion (accelerometer) can't explain. A video on a screen barely moves the echo,
+  // and waving the phone at a screen moves it in step with the accelerometer.
+
+  // rows: [{ok, label, value}] shown as a small pass/fail readout under the result
+  function showCheck(cls, title, text, rows) {
+    $('checkCard').className = 'result ' + cls;
+    $('checkTitle').textContent = title;
+    $('checkText').textContent = text || '';
+    const ul = $('checkRows');
+    ul.textContent = '';
+    for (const r of rows || []) {
+      const li = document.createElement('li');
+      li.className = r.ok ? 'ok' : 'fail';
+      const mark = document.createElement('span');
+      mark.className = 'mark';
+      mark.textContent = r.ok ? '✓' : '✗';
+      const lab = document.createElement('span');
+      lab.textContent = r.label;
+      const val = document.createElement('span');
+      val.className = 'val';
+      val.textContent = r.value;
+      li.append(mark, lab, val);
+      ul.appendChild(li);
+    }
+  }
+
+  async function start() {
+    $('btnStart').disabled = true;
+    $('mainStatus').textContent = 'Asking for access...';
+    await enableMotion(); // first, so iOS still sees it as part of the tap
+    await enableMic();
+    if (!state.ctx) {
+      $('btnStart').disabled = false;
+      $('mainStatus').textContent = $('status').textContent || 'Microphone access failed.';
+      return;
+    }
+    $('btnStart').textContent = 'Ready';
+    $('mainStatus').textContent = state.motionOn
+      ? 'Ready. Tap Run check.'
+      : 'Microphone on, but no motion access. The check needs a phone with motion sensors.';
+  }
+
+  async function livenessCheck() {
+    if (state.busy) return;
+    if (!state.ctx) { $('mainStatus').textContent = 'Tap Start first.'; return; }
+    if (!state.motionOn) { $('mainStatus').textContent = 'The check needs motion access. Tap Start again or allow motion in settings.'; return; }
+    state.busy = true;
+    $('btnCheck').disabled = true;
+    try {
+      for (let s = 3; s > 0; s--) {
+        showCheck('busy', `Starting in ${s}`,
+          'Phone still, at selfie distance. When it starts, move your head toward the phone and back, 2-3 times.');
+        await sleep(1000);
+      }
+      showCheck('busy', 'Move your head toward the phone and back', 'Keep the phone still.');
+      const label = $('label').value;
+      $('label').value = label || 'check';
+      const A = parseFloat($('chkIndep').value), B = parseFloat($('chkExpl').value) / 100;
+      const Dmin = parseFloat($('chkDist').value);
+      let m = null;
+      showCheck('busy', 'Analysing...', '');
+      const msg = await recordHold(6, { target: 'check' }, (r, p) => {
+        if (!r.motion || r.motion.length < 50) return { check: { error: 'no motion data' } };
+        m = DSP.movementFeatures(r.perChirp, {
+          fs: p.fs, period: p.speaker === 'alt' ? 2 * p.period : p.period, f0: p.f0, f1: p.f1, pre: PRE,
+          motion: r.motion, playStartPerfMs: r.playStartPerfMs,
+        });
+        return { check: { indep: m.indep, explained: m.explained, movingAtM: m.movingAtM, A, B, Dmin,
+          live: m.indep > A && m.explained < B && m.movingAtM * 100 >= Dmin } };
+      }, { background: true });
+      $('label').value = label;
+      if (!m) throw new Error('No motion sensor data was recorded. The check needs a phone with motion sensors.');
+      const okMove = m.indep > A, okPhone = m.explained < B, okDist = m.movingAtM * 100 >= Dmin;
+      const rows = [
+        { ok: okMove, label: 'Something moved on its own', value: `${m.indep.toFixed(0)} mm/s (needs > ${A})` },
+        { ok: okPhone, label: 'Not explained by phone motion', value: `${(m.explained * 100).toFixed(0)}% (needs < ${(B * 100).toFixed(0)}%)` },
+        { ok: okDist, label: 'At face distance', value: `${(m.movingAtM * 100).toFixed(0)} cm (needs ≥ ${Dmin})` },
+      ];
+      if (!okMove) {
+        showCheck('bad', 'Not live', 'Nothing in front moved on its own. A screen or a still photo looks like this. If you are real, move your head a bit more.', rows);
+      } else if (!okPhone) {
+        showCheck('bad', 'Not live', 'The echo moved the way the phone moved. Keep the phone still and move your head instead.', rows);
+      } else if (!okDist) {
+        showCheck('bad', 'Not live', 'The moving object is too close to be a face. Paper only echoes back strongly when held close. If you are real, hold the phone at selfie distance.', rows);
+      } else {
+        showCheck('good', 'Live', 'Something at face distance moved on its own, independently of the phone.', rows);
+      }
+      drawMovement(m);
+      setStatus('Check done.' + msg);
+    } catch (e) {
+      showCheck('warn', 'Check failed', e.message);
+    }
+    $('btnCheck').disabled = false;
+    state.busy = false;
+  }
+
+  function drawMovement(m) {
+    const { g, w, h } = fitCanvas($('cvMovement'));
+    g.clearRect(0, 0, w, h);
+    const n = m.ve.length;
+    let ymax = 1;
+    for (let i = 0; i < n; i++) ymax = Math.max(ymax, Math.abs(m.ve[i]), Math.abs(m.vPhone[i]));
+    const X = (i) => 8 + (i / Math.max(1, n - 1)) * (w - 16);
+    const Y = (v) => h / 2 - (v / ymax) * (h / 2 - 14);
+    g.strokeStyle = css('--line'); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(8, h / 2); g.lineTo(w - 8, h / 2); g.stroke();
+    const line = (arr, color, lw) => {
+      g.strokeStyle = color; g.lineWidth = lw; g.beginPath();
+      for (let i = 0; i < n; i++) (i ? g.lineTo(X(i), Y(arr[i])) : g.moveTo(X(i), Y(arr[i])));
+      g.stroke();
+    };
+    line(m.vPhone, css('--muted'), 1.5);
+    line(m.ve, css('--accent'), 2);
+    g.font = '12px system-ui';
+    g.fillStyle = css('--accent'); g.fillText('echo movement', 10, 14);
+    g.fillStyle = css('--muted'); g.fillText('part explained by phone motion', 110, 14);
+    g.fillText(`${(n / m.prf).toFixed(1)} s, +-${ymax.toFixed(0)} mm/s`, w - 120, h - 4);
+  }
+
+  // ---------- dataset session: guided, repeated recordings in round-robin order ----------
+  // Rounds cycle through every target so slow drift (room noise, battery, grip) doesn't line up with one class.
+
+  const session = { running: false, waiter: null };
+
+  // What to do for each known target; shown in the prompt while it records.
+  const HOW = {
+    'face-move': 'Phone still. Move your HEAD toward the phone and back, slowly, 2-3 times.',
+    'screen-move': 'Phone still, aimed at the screen. Video of your face moving plays on the screen.',
+    'face-still': 'Phone still, face about 12 in away, hold still.',
+    'phone-move-screen': 'Aim at the screen (video playing) and move the PHONE toward it and back, 2-3 times.',
+    'paper-move': 'Phone still. Move the PAPER toward the phone and back, 2-3 times.',
+  };
+  const how = (t) => (HOW[t] ? ' ' + HOW[t] : '');
+
+  function waitForContinue() {
+    $('btnContinue').disabled = false;
+    return new Promise((res) => { session.waiter = res; });
+  }
+
+  async function countdown(secs, msg) {
+    for (let s = secs; s > 0; s--) {
+      if (!session.running) return;
+      $('sessionPrompt').textContent = `${msg} in ${s}...`;
+      await sleep(1000);
+    }
+  }
+
+  async function runSession() {
+    if (state.busy || session.running) return;
+    if (!state.ctx) { setStatus('Enable the mic first.'); return; }
+    const targets = $('sTargets').value.split(',').map((s) => s.trim()).filter(Boolean);
+    const reps = Math.max(1, parseInt($('sReps').value, 10));
+    const rounds = Math.max(1, parseInt($('sRounds').value, 10));
+    const secs = Math.max(2, parseFloat($('sSecs').value));
+    const sessionId = new Date().toISOString().replace(/[:.]/g, '-');
+    session.running = true;
+    state.busy = true;
+    $('btnSession').disabled = true;
+    $('btnStopSession').disabled = false;
+    if (!state.motionOn) setStatus('Tip: Enable motion so sensor data is recorded too.');
+    let done = 0;
+    const total = targets.length * reps * rounds;
+    try {
+      outer: for (let round = 1; round <= rounds; round++) {
+        for (const target of targets) {
+          $('sessionPrompt').textContent =
+            `Round ${round}/${rounds}. Next: ${target.toUpperCase()}.${how(target)} Tap Continue when ready.`;
+          await waitForContinue();
+          if (!session.running) break outer;
+          for (let rep = 1; rep <= reps; rep++) {
+            await countdown(rep === 1 ? 3 : 2, `${target} ${rep}/${reps}`);
+            if (!session.running) break outer;
+            $('sessionPrompt').textContent = `Recording ${target} ${rep}/${reps}...${how(target) || ' hold still'}`;
+            $('label').value = target;
+            const msg = await recordHold(secs, { sessionId, target, round, rep });
+            done++;
+            setStatus(`${done}/${total} saved.${msg}`);
+          }
+        }
+      }
+      $('sessionPrompt').textContent = session.running ? `Session finished: ${done} recordings.` : `Stopped after ${done}.`;
+    } catch (e) {
+      $('sessionPrompt').textContent = 'Session error: ' + e.message;
+    }
+    session.running = false;
+    state.busy = false;
+    $('btnSession').disabled = false;
+    $('btnStopSession').disabled = true;
+    $('btnContinue').disabled = true;
   }
 
   async function toggleLive() {
@@ -272,21 +656,7 @@
   function saveJson() {
     if (!state.last) return;
     const L = state.last;
-    const arr = (x) => Array.from(x, (v) => +v.toFixed(7));
-    const out = {
-      created: new Date().toISOString(),
-      userAgent: navigator.userAgent,
-      label: L.label,
-      params: L.params,
-      metrics: L.metrics,
-      call: L.call,
-      anchors: L.run.anchors,
-      profile: { re: arr(L.run.avg.re), im: arr(L.run.avg.im) },
-      calibration: L.cal ? { re: arr(L.cal.avg.re), im: arr(L.cal.avg.im) } : null,
-      recording: arr(L.run.rec),
-      micSettings: state.stream.getAudioTracks()[0].getSettings(),
-    };
-    const blob = new Blob([JSON.stringify(out)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(L)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `echo-${(L.label || 'run').replace(/\W+/g, '_')}-${Date.now()}.json`;
@@ -445,8 +815,21 @@
   $('btnCal').onclick = calibrate;
   $('btnMeasure').onclick = measure;
   $('btnLive').onclick = toggleLive;
+  $('btnHold').onclick = hold;
+  $('btnMotion').onclick = enableMotion;
+  $('btnSession').onclick = runSession;
+  $('btnCheck').onclick = livenessCheck;
+  $('btnStart').onclick = start;
+  $('btnContinue').onclick = () => {
+    $('btnContinue').disabled = true;
+    if (session.waiter) { const w = session.waiter; session.waiter = null; w(); }
+  };
+  $('btnStopSession').onclick = () => {
+    session.running = false;
+    if (session.waiter) { const w = session.waiter; session.waiter = null; w(); }
+  };
   $('btnSave').onclick = saveJson;
-  for (const id of ['f0', 'f1', 'dur', 'period', 'vol']) {
+  for (const id of ['f0', 'f1', 'dur', 'period', 'vol', 'speaker']) {
     $(id).addEventListener('change', () => {
       if (state.cal) { state.cal = null; setStatus('Settings changed. Calibrate again.'); }
     });

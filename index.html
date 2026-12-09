@@ -10,71 +10,136 @@
 <main>
   <header>
     <h1>echo-liveness</h1>
-    <p class="sub">Step 1: range profile. Plays a chirp, records the echo, plots echo strength by distance.
-      Experimental, not a certified liveness check.</p>
+    <p class="sub">Acoustic face liveness in the browser. The phone chirps, you move your head toward it and back,
+      and the echo has to move in a way the phone's own motion can't explain.</p>
   </header>
 
-  <section class="controls">
-    <button id="btnMic">1. Enable mic</button>
-    <button id="btnCal" disabled>2. Calibrate (nothing in front)</button>
-    <button id="btnMeasure" disabled>3. Measure</button>
-    <button id="btnLive" disabled>Live</button>
-    <button id="btnSave" disabled>Save JSON</button>
-    <input id="label" placeholder="label: paper, face, book..." aria-label="What is in front of the device">
-  </section>
-
-  <p id="status" class="status">Turn the volume up. The chirp is audible on purpose.</p>
-
-  <section id="verdict" class="verdict hidden">
-    <div id="verdictText"></div>
-    <div id="verdictDetail" class="detail"></div>
-  </section>
-
-  <section class="panel">
-    <h2>Echo profile <span class="hint">(calibration subtracted)</span></h2>
-    <canvas id="cvProfile" height="220"></canvas>
-  </section>
-
-  <section class="panel">
-    <h2>Waterfall <span class="hint">(live mode, newest on top)</span></h2>
-    <canvas id="cvWaterfall" height="160"></canvas>
-  </section>
-
-  <section class="panel">
-    <h2>Speaker + mic response <span class="hint">(from calibration)</span></h2>
-    <canvas id="cvResponse" height="140"></canvas>
-    <p id="respNote" class="detail"></p>
-  </section>
-
-  <details class="panel">
-    <summary>Settings</summary>
-    <div class="grid">
-      <label>Sweep start (Hz) <input id="f0" type="number" value="2000" step="500"></label>
-      <label>Sweep end (Hz) <input id="f1" type="number" value="22000" step="500"></label>
-      <label>Chirp length (ms) <input id="dur" type="number" value="20" step="5"></label>
-      <label>Chirps per measure <input id="count" type="number" value="8" min="1" max="32"></label>
-      <label>Chirp spacing (ms) <input id="period" type="number" value="100" step="10"></label>
-      <label>Volume (0-1) <input id="vol" type="number" value="0.6" step="0.1" min="0" max="1"></label>
-      <label>Speaker-mic spacing (cm) <input id="spacing" type="number" value="0" step="1"></label>
-      <label>Range min (cm) <input id="rmin" type="number" value="10" step="1"></label>
-      <label>Range max (cm) <input id="rmax" type="number" value="80" step="5"></label>
-      <label>Spread threshold (cm) <input id="thr" type="number" value="1.5" step="0.1"></label>
-      <label>Min echo SNR <input id="minSnr" type="number" value="6" step="1"></label>
+  <section class="card">
+    <div class="controls">
+      <button id="btnStart" class="primary">Start</button>
+      <button id="btnCheck" class="primary" disabled>Run check</button>
     </div>
-    <p class="detail">Changing sweep, length, spacing or volume clears the calibration.</p>
-  </details>
+    <p id="mainStatus" class="detail">Tap Start and allow microphone and motion access. Turn the volume up; the chirp is audible on purpose.</p>
 
-  <details class="panel" open>
-    <summary>Mic settings the browser actually applied</summary>
-    <pre id="micInfo">Not enabled yet.</pre>
-  </details>
+    <div id="checkCard" class="result idle">
+      <div id="checkTitle" class="result-title">No check yet</div>
+      <div id="checkText" class="result-text">Hold the phone at selfie distance. When the check starts, keep the phone still and move your head toward it and back, 2-3 times.</div>
+      <ul id="checkRows" class="rows"></ul>
+    </div>
 
-  <section class="panel">
-    <h2>Log</h2>
-    <table id="log"><thead><tr>
-      <th>#</th><th>label</th><th>peak cm</th><th>width cm</th><th>peaks</th><th>SNR</th><th>call</th>
-    </tr></thead><tbody></tbody></table>
+    <h2>Movement <span class="hint">echo vs the part explained by the phone's motion</span></h2>
+    <canvas id="cvMovement" height="150"></canvas>
   </section>
+
+  <section class="card about">
+    <h2>How it decides</h2>
+    <ol>
+      <li><b>Something moved on its own.</b> The echo has to change by more than the phone's own movement accounts for. A video on a screen barely changes the echo.</li>
+      <li><b>Not the phone.</b> The motion sensors measure how the phone moved. If they explain most of the echo's movement, someone waved the phone instead of moving their face.</li>
+      <li><b>At face distance.</b> Flat things like paper only echo back strongly when held close, so the moving thing has to be at selfie distance.</li>
+    </ol>
+    <p class="detail">Experimental: tested on one person and one phone (iPhone, Safari). Not a certified liveness check.
+      Code and notes: <a href="https://github.com/jackkowalik/echo-liveness">github.com/jackkowalik/echo-liveness</a></p>
+  </section>
+
+  <details class="card" id="research">
+    <summary>Research tools</summary>
+
+    <div class="controls">
+      <button id="btnMic">Enable mic</button>
+      <button id="btnMotion">Enable motion</button>
+      <button id="btnCal" disabled>Calibrate (nothing in front)</button>
+      <button id="btnMeasure" disabled>Measure</button>
+      <button id="btnLive" disabled>Live</button>
+      <button id="btnHold" disabled>Hold 10 s</button>
+      <button id="btnSave" disabled>Save JSON</button>
+    </div>
+    <div class="controls">
+      <input id="label" placeholder="label: face, paper, screen..." aria-label="What is in front of the device">
+      <label class="inline">Speaker
+        <select id="speaker">
+          <option value="both">both</option>
+          <option value="left">left only</option>
+          <option value="right">right only</option>
+          <option value="alt">alternate L/R</option>
+        </select>
+      </label>
+    </div>
+
+    <p id="status" class="status"></p>
+    <p id="uploadNote" class="detail"></p>
+
+    <section id="verdict" class="verdict hidden">
+      <div id="verdictText"></div>
+      <div id="verdictDetail" class="detail"></div>
+    </section>
+
+    <details class="panel" id="sessionPanel">
+      <summary>Dataset session</summary>
+      <div class="grid">
+        <label>Targets, in order (comma separated)
+          <input id="sTargets" value="face-move, screen-move, face-still, phone-move-screen, paper-move"></label>
+        <label>Recordings per target per round <input id="sReps" type="number" value="4" min="1"></label>
+        <label>Rounds <input id="sRounds" type="number" value="2" min="1"></label>
+        <label>Seconds per recording <input id="sSecs" type="number" value="6" min="2" step="1"></label>
+      </div>
+      <div class="controls">
+        <button id="btnSession">Start session</button>
+        <button id="btnContinue" disabled>Continue</button>
+        <button id="btnStopSession" disabled>Stop</button>
+      </div>
+      <p id="sessionPrompt" class="prompt">Enable mic (and motion) first, pick the speaker mode, then start.</p>
+    </details>
+
+    <section class="panel">
+      <h2>Echo profile <span class="hint">(calibration subtracted)</span></h2>
+      <canvas id="cvProfile" height="220"></canvas>
+    </section>
+
+    <section class="panel">
+      <h2>Waterfall <span class="hint">(live mode, newest on top)</span></h2>
+      <canvas id="cvWaterfall" height="160"></canvas>
+    </section>
+
+    <section class="panel">
+      <h2>Speaker + mic response <span class="hint">(from calibration)</span></h2>
+      <canvas id="cvResponse" height="140"></canvas>
+      <p id="respNote" class="detail"></p>
+    </section>
+
+    <details class="panel">
+      <summary>Settings</summary>
+      <div class="grid">
+        <label>Sweep start (Hz) <input id="f0" type="number" value="2000" step="500"></label>
+        <label>Sweep end (Hz) <input id="f1" type="number" value="22000" step="500"></label>
+        <label>Chirp length (ms) <input id="dur" type="number" value="20" step="5"></label>
+        <label>Chirps per measure <input id="count" type="number" value="8" min="1" max="32"></label>
+        <label>Chirp spacing (ms) <input id="period" type="number" value="100" step="10"></label>
+        <label>Volume (0-1) <input id="vol" type="number" value="0.6" step="0.1" min="0" max="1"></label>
+        <label>Speaker-mic spacing (cm) <input id="spacing" type="number" value="0" step="1"></label>
+        <label>Range min (cm) <input id="rmin" type="number" value="15" step="1"></label>
+        <label>Range max (cm) <input id="rmax" type="number" value="50" step="5"></label>
+        <label>Spread threshold (cm) <input id="thr" type="number" value="1.5" step="0.1"></label>
+        <label>Min echo SNR <input id="minSnr" type="number" value="6" step="1"></label>
+        <label>Check: min independent movement (mm/s) <input id="chkIndep" type="number" value="13" step="0.5"></label>
+        <label>Check: max explained by phone (%) <input id="chkExpl" type="number" value="65" step="1"></label>
+        <label>Check: min distance of moving echo (cm) <input id="chkDist" type="number" value="19" step="1"></label>
+      </div>
+      <p class="detail">Changing sweep, length, spacing or volume clears the calibration.</p>
+    </details>
+
+    <details class="panel">
+      <summary>Mic settings the browser actually applied</summary>
+      <pre id="micInfo">Not enabled yet.</pre>
+    </details>
+
+    <section class="panel">
+      <h2>Log</h2>
+      <table id="log"><thead><tr>
+        <th>#</th><th>label</th><th>peak cm</th><th>width cm</th><th>peaks</th><th>SNR</th><th>call</th>
+      </tr></thead><tbody></tbody></table>
+    </section>
+  </details>
 </main>
 <script src="dsp.js"></script>
 <script src="app.js"></script>

@@ -1,110 +1,117 @@
 # echo-liveness
 
-Acoustic face liveness detection in the browser. The speaker plays a chirp, the microphone records the echo, and the shape of the echo separates a real face from a flat spoof such as a printed photo or a screen.
+Acoustic face liveness in the browser. The phone plays a chirp, the microphone records the echo, and the phone's motion sensors measure how the phone itself is moving. The check asks one physical question: **did something at face distance move on its own, independently of the phone?**
 
-This project has not been tested against iBeta, ISO/IEC 30107-3, or any other presentation attack detection standard. Don't use it as the only liveness check in a real identity flow.
+**Demo:** https://jackkowalik.github.io/echo-liveness/ (open it on a phone, turn the volume up)
 
-**Status:** step 1, the range profile. The page plays the chirp, records it, and plots echo strength by distance so you can check the physics works on your hardware before anything else is built.
+This is an experiment. It has been tested on one person and one phone (iPhone, Safari), and it has not been evaluated against iBeta, ISO/IEC 30107-3 or any other presentation attack detection standard. It is meant as one component of a presentation attack detection stack, mostly relevant to simple 2D attacks, and should not be used as the only liveness check in a real identity flow.
 
-## How it works
+## How the check works
 
-1. The page plays a linear sweep from about 2 kHz to 22 kHz. The audible part is intentional, since the wide band is what gives the depth resolution.
-2. The microphone records during playback with echo cancellation, noise suppression and auto gain turned off.
-3. The recording is cross-correlated with the chirp. The strongest peak is the direct sound from speaker to mic, and every later peak is a reflection whose delay gives its distance. A face 30 cm away returns its echo about 1.75 ms after the direct sound.
-4. Each chirp's profile is lined up on its direct-path peak and divided by it, which removes gain and phase differences between runs.
-5. A calibration run taken with nothing in front of the device is subtracted, removing the direct sound and static reflections from the desk and walls.
-6. A flat surface returns one narrow peak. A face returns a wider profile with several peaks, because the nose, cheeks, forehead and chin sit at different depths.
+1. **Start** asks for microphone and motion-sensor access.
+2. **Run check** counts down, then records 6 seconds while you hold the phone still at selfie distance and move your head toward it and back, 2 to 3 times.
+3. During the recording the phone plays a 20 ms linear chirp from 2 to 22 kHz, 20 times a second. The browser's echo cancellation, noise suppression and auto gain are turned off.
+4. Each chirp is cross-correlated with what the microphone heard, giving an echo-by-distance profile. The delay of each echo gives its distance; the theoretical resolution with a 20 kHz sweep is under 1 cm.
+5. The phase of the echo at each distance is tracked from chirp to chirp, which gives how fast whatever is at that distance moves toward or away from the phone, down to fractions of a millimetre.
+6. The accelerometer is converted to phone velocity and regressed out of the echo velocity. What remains is movement the phone's own motion can't explain.
 
-### Resolution
+Three rules decide the result:
 
-Depth resolution is roughly the speed of sound divided by twice the chirp bandwidth.
+| Rule | Measured as | Default | Catches |
+|---|---|---|---|
+| Something moved on its own | echo velocity left after removing phone motion, strongest distances | > 13 mm/s | a video on a screen (the face in the video moves, the screen doesn't), a still photo |
+| Not explained by the phone | share of the echo movement the accelerometer explains | < 65% | waving the phone at a screen or photo to fake movement |
+| At face distance | echo-weighted distance of the independently moving thing | ≥ 19 cm | most printed photos: paper reflects like a mirror and only echoes back strongly when held close |
 
-| Sweep | Bandwidth | Approx. resolution |
-|---|---|---|
-| 18 to 22 kHz (near-ultrasonic) | 4 kHz | 4.3 cm |
-| 18 to 24 kHz | 6 kHz | 2.9 cm |
-| 2 to 24 kHz (audible plus near-ultrasonic) | 22 kHz | 0.8 cm |
+There is no machine learning. The thresholds are in **Research tools → Settings**.
 
-These are theoretical numbers. Most phone and laptop speakers and microphones lose sensitivity well before 24 kHz, and browsers usually record at 48 kHz, which caps the usable band at 24 kHz. The calibration step measures what your hardware actually plays and records and reports the resolution you really get.
+## Results so far
 
-With one speaker and one microphone you get a depth profile, not an image of the face. More shape information comes from movement (see the roadmap).
+All from one person, one iPhone, one room, in one day. Thresholds were tuned on the same data, so expect worse on new people and devices.
 
-## Demo
+**Movement session** (handheld, 6 s per recording, 8 recordings per type):
 
-1. Open the page and press **Enable mic**. Check the "mic settings" panel: echo cancellation, noise suppression and auto gain should all say `false`.
-2. Press **Calibrate** with nothing in front of the device.
-3. Hold a piece of paper about 30 cm from the device and press **Measure**. The echo profile shows one sharp spike and the result turns red.
-4. Put your face in the same spot and press **Measure**. The profile spreads out and the result turns green.
-5. Press **Live** and move the paper toward and away from the device. The peak should follow it, and the waterfall shows the movement over time.
+| Recording | Result with the three rules |
+|---|---|
+| Face moving toward the phone and back | 8/8 accepted |
+| Video of the face moving, played on a monitor | 8/8 rejected |
+| Phone moved toward the monitor to fake it | 7/8 rejected |
+| Paper moved toward the phone by hand | 7/8 rejected |
+| Face held still (no movement) | 8/8 rejected |
 
-The echo profile is drawn as dots, one per depth cell, sized by echo strength, so you can see why it made the call it did. **Save JSON** downloads the raw recording, calibration and profile for offline analysis.
+With the thresholds fitted on one round and tested on the other, the first two rules alone separated face from the video attacks in about 88% of recordings.
 
-Notes on distances: the distance axis assumes the speaker and mic are in the same place. On laptops they can be 10 to 30 cm apart, which shifts every distance; set the spacing in Settings to correct it. Moving people or objects behind the target after calibration also show up as echoes.
+**What did not work:**
+
+- **Telling a still face from paper or a screen by echo shape.** Handheld, the echo from a face 30 cm away is about 30 dB below the direct sound and sits in clutter from the hand, arm and room. A classifier on echo strength and movement profiles scored about 68% against a 67% "always spoof" baseline on 84 handheld recordings.
+- **Empty-room calibration.** Subtracting a recording taken with nothing in front of the phone fails handheld, because the hand within 15 cm of the speaker changes from one tap to the next.
+- **Breathing and pulse handheld.** With the phone propped up, the echo phase tracked face motion of 2 to 4 mm against a background stable to 0.3 mm. Handheld, the phone's own movement is 10 to 50 times larger. This matches what SonarGuard2 reports about lip motion being too weak and moving to whole-face motion.
+
+Other observations: on the iPhone tested, the left audio channel drives the bottom speaker and the right drives the top earpiece, which is much quieter. The near zone (0 to 15 cm) is dominated by reflections from the hand holding the phone.
 
 ## Running it
 
 It's a static page with no build step and no dependencies.
 
-**On a computer:** serve the folder on localhost, since the mic needs a secure context.
+**On a phone:** use the GitHub Pages link above, or any HTTPS host. The microphone needs a secure context.
+
+**On a computer:** serve the folder on localhost. A laptop has no motion sensors, so the check itself needs a phone, but the research tools work.
 
 ```sh
 python -m http.server 8000
-# open http://localhost:8000
 ```
 
-**On a phone:** the page has to be on HTTPS. The repo is set up for GitHub Pages: Settings, Pages, deploy from the `main` branch, root folder. The page is then at `https://<user>.github.io/echo-liveness/`.
-
-**Offline test of the signal processing:**
+**Collecting data from a phone:** `server.py` serves the page and saves every recording the page uploads into `runs/` (git-ignored). Put it behind an HTTPS tunnel so a phone can reach it:
 
 ```sh
-node test/simulate.js
+python server.py
+cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
-This builds synthetic recordings of a flat reflector and a face-like cluster of reflections and checks that the metrics tell them apart.
+The page only uploads when it is served by `server.py`; on GitHub Pages nothing leaves the phone.
 
-## Browser requirements
+**Tests:**
 
-- A browser with the Web Audio API, AudioWorklet and `getUserMedia` (recent Chrome, Edge, Firefox or Safari).
-- HTTPS or `localhost`, since microphone access requires a secure context.
-- The audio constraints below. If the browser ignores them, results will be poor.
-
-```js
-navigator.mediaDevices.getUserMedia({
-  audio: {
-    echoCancellation: false,
-    noiseSuppression: false,
-    autoGainControl: false,
-    sampleRate: 48000,
-    channelCount: 1
-  }
-});
+```sh
+node test/simulate.js                  # synthetic echoes: flat reflector vs face-like cluster
+node test/movement.js runs/<day>/*.json  # run the in-page check on saved recordings
 ```
 
-Phones generally expose a single microphone stream to the browser and choose which physical mic it comes from. Some Android devices in Chrome will return two channels if you request `channelCount: 2`. iOS Safari is effectively mono.
+## Research tools
+
+Collapsed at the bottom of the page:
+
+- **Calibrate / Measure / Live:** the original range-profile experiment, with an echo profile plot and a live waterfall.
+- **Hold 10 s:** a continuous chirp train with motion-sensor data, for offline analysis.
+- **Speaker:** play the chirp from both speakers, the left or right channel only, or alternate between them.
+- **Dataset session:** guided recordings that cycle through targets in rounds, so slow drift doesn't line up with one class.
+- **Save JSON:** the raw recording, profiles, parameters and motion data of the last run.
+
+`analysis/` holds the Python scripts used for the results above. They are exploratory and read the recordings saved by `server.py`; `move3.py` is the analysis behind the current check.
 
 ## Roadmap
 
-- **Echo-phase micro-motion.** The phase of the echo at the face's distance moves with sub-millimetre motion: breathing, pulse, blinks, talking. A live face shows it in several depth cells at once. A photo, screen or mannequin either doesn't move or moves as one rigid piece. This is the layer meant to catch 3D spoofs that echo shape alone can't.
-- **Motion sensors.** Read the gyroscope and accelerometer through the DeviceMotion API. Use them to subtract the phone's own shake from the micro-motion signal, and as an anti-injection check: when the phone moves, the echo has to change the way the sensors say it should, which a faked audio feed doesn't know.
-- **Server-issued chirp challenge.** When a check starts, the backend sends a random pattern of frequency hops and timing. The client plays that pattern and the backend verifies the echo contains it, so a recording made earlier can't pass.
-- **Camera fusion.** Estimate face distance from the video (face size in the frame) and compare it against the echo delay. If the two disagree, one of the streams was probably injected.
-- **Head-turn Doppler.** As a real face turns, different parts of it move at different speeds and shift the echo frequency by different amounts. A flat spoof moves as one piece.
-- **Movement-based shape.** Combine echo profiles from several angles while the user turns their head or moves the device to build a rough 3D outline.
-- **Native mobile app.** Direct access to both the top and bottom microphones for direction as well as distance.
-- **Dataset.** Paired recordings of real faces against printed photos, screens and masks across different devices. Acoustic data has to be captured live, so existing face image datasets can't be reused.
+- **Data from more people and devices**, including Android, and attacks designed to beat the current rules: stiffer cards held steadily at face distance, tablets moved on a stand, curved prints.
+- **A better phone-motion measure** that still passes when the user's hand moves along with their head.
+- **Server-issued chirp challenge.** The backend sends a random pattern of frequency hops and timing at the start of a check, so a recording made earlier can't pass.
+- **Shape from two speakers.** Alternating the top and bottom speakers gives two views of the face from different heights.
+- **Echo-phase micro-motion on still devices** (laptops, desktops), where breathing is visible.
+- **Native mobile app** with direct access to individual microphones and speakers.
 
 ## Prior work
 
 - B. Zhou, J. Lohokare, R. Gao and F. Ye, "EchoPrint: Two-factor Authentication using Acoustics and Vision on Smartphones," MobiCom 2018.
 - C. Kong, K. Zheng, S. Wang, A. Rocha and H. Li, "Beyond the Pixel World: A Novel Acoustic-based Face Anti-Spoofing System for Smartphones," IEEE TIFS 2022 (Echo-FAS). PyTorch code at github.com/ChenqiKONG/EchoFAS.
+- D. Zhang et al., "SonarGuard: Ultrasonic Face Liveness Detection on Mobile Devices," IEEE TCSVT 2023.
 - M. Zhou et al., "Securing Face Liveness Detection on Mobile Devices Using Unforgeable Lip Motion Patterns," IEEE TMC 2024 (FaceLip).
 - X. Zhang et al., "SonarGuard2: Ultrasonic Face Liveness Detection Based on Adaptive Doppler Effect Feature Extraction," Interspeech 2025.
+- W. Wang, A. X. Liu and K. Sun, "Device-free Gesture Tracking Using Acoustic Signals" (LLAP), MobiCom 2016, for phase-based motion tracking with phones.
 
 This project is an independent implementation and is not affiliated with any vendor.
 
 ## Contributing
 
-Issues and pull requests are welcome, especially recordings from devices that haven't been tested yet. When reporting results, include the device, browser, OS version and the measured frequency response from the calibration step. The **Save JSON** button gives you a file with all of that.
+Issues and pull requests are welcome, especially results from devices and people that haven't been tested. Include the device, browser and OS version. **Save JSON** gives a file with the recording, parameters and motion data, but note that it is a raw audio recording of the room.
 
 ## License
 

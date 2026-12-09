@@ -254,10 +254,160 @@ function frequencyResponse(rec, anchor, chirp, fs, f0, f1, points = 80) {
   return out;
 }
 
+// Keep only lo..hi Hz of a real series (FFT mask). With integrate=true also divide by j*2*pi*f,
+// which turns acceleration into velocity without the drift of a running sum.
+function bandFilter(x, fs, lo, hi, integrate = false) {
+  const n = x.length;
+  const N = nextPow2(n);
+  const re = new Float64Array(N), im = new Float64Array(N);
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += x[i];
+  mean /= n || 1;
+  for (let i = 0; i < n; i++) re[i] = x[i] - mean;
+  fft(re, im, false);
+  for (let k = 0; k < N; k++) {
+    const f = ((k <= N / 2 ? k : k - N) * fs) / N;
+    const af = Math.abs(f);
+    if (af < lo || af > hi) { re[k] = 0; im[k] = 0; continue; }
+    if (integrate) {
+      const w = 2 * Math.PI * f;
+      const r = re[k], q = im[k];
+      re[k] = q / w; im[k] = -r / w;
+    }
+  }
+  fft(re, im, true);
+  return re.slice(0, n);
+}
+
+// Least squares v ~ X c for a few columns (normal equations with a tiny ridge).
+function lstsq(cols, v) {
+  const m = cols.length;
+  const A = Array.from({ length: m }, () => new Float64Array(m + 1));
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < m; j++) {
+      let s = 0;
+      for (let t = 0; t < v.length; t++) s += cols[i][t] * cols[j][t];
+      A[i][j] = s + (i === j ? 1e-9 : 0);
+    }
+    let s = 0;
+    for (let t = 0; t < v.length; t++) s += cols[i][t] * v[t];
+    A[i][m] = s;
+  }
+  for (let i = 0; i < m; i++) { // Gaussian elimination with partial pivoting
+    let piv = i;
+    for (let r = i + 1; r < m; r++) if (Math.abs(A[r][i]) > Math.abs(A[piv][i])) piv = r;
+    [A[i], A[piv]] = [A[piv], A[i]];
+    for (let r = 0; r < m; r++) {
+      if (r === i || !A[i][i]) continue;
+      const f = A[r][i] / A[i][i];
+      for (let c = i; c <= m; c++) A[r][c] -= f * A[i][c];
+    }
+  }
+  const c = new Float64Array(m);
+  for (let i = 0; i < m; i++) c[i] = A[i][i] ? A[i][m] / A[i][i] : 0;
+  const fit = new Float64Array(v.length);
+  for (let t = 0; t < v.length; t++) for (let i = 0; i < m; i++) fit[t] += cols[i][t] * c[i];
+  return { c, fit };
+}
+
+const std = (a) => {
+  let m = 0;
+  for (const x of a) m += x;
+  m /= a.length || 1;
+  let s = 0;
+  for (const x of a) s += (x - m) * (x - m);
+  return Math.sqrt(s / (a.length || 1));
+};
+
+// Movement-challenge liveness features.
+// profiles: per-chirp complex range profiles (normalised to the direct path), chirps `period` samples apart.
+// motion: rows [tMs, accX, accY, accZ, ...] from devicemotion; playStartPerfMs: when chirp 0 left the speaker.
+// Returns
+//   indep: mm/s of echo movement the phone's own motion can't explain (top 5 distance bins) -> high for a real moving face
+//   explained: share of whole-scene echo movement explained by phone motion -> high when the phone did the moving
+//   ve / vPhone: the two velocity traces (mm/s) for plotting
+function movementFeatures(profiles, opts) {
+  const { fs, period, f0, f1, pre, motion, playStartPerfMs, rmin = 0.15, rmax = 0.5, locMin = 0.05, locMax = 0.6 } = opts;
+  const prf = fs / period;
+  const lam = (SPEED_OF_SOUND / ((f0 + f1) / 2)) * 1000; // mm
+  // bins cover the wider "where is it" window; the decision features use only rmin..rmax
+  const b0 = Math.ceil(pre + distanceToLag(locMin, fs)), b1 = Math.floor(pre + distanceToLag(locMax, fs));
+  const z0 = Math.ceil(pre + distanceToLag(rmin, fs)) - b0, z1 = Math.floor(pre + distanceToLag(rmax, fs)) - b0;
+  const T = profiles.length;
+  const skip = Math.floor(prf / 2);
+
+  // phone velocity (x, y, z) at each chirp time, from the accelerometer
+  const tch = Array.from({ length: T }, (_, i) => playStartPerfMs + (i * period * 1000) / fs);
+  const interp = (col) => tch.map((t) => {
+    let j = 0;
+    while (j < motion.length - 2 && motion[j + 1][0] < t) j++;
+    const a = motion[j], b = motion[j + 1] || a;
+    const u = b[0] === a[0] ? 0 : Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
+    return (a[col] ?? 0) + u * ((b[col] ?? 0) - (a[col] ?? 0));
+  });
+  const V = [1, 2, 3].map((col) => bandFilter(interp(col), prf, 0.3, 3, true).map((x) => x * 1000).slice(1 + skip));
+
+  // per-bin radial velocity from the phase change between consecutive chirps
+  const nb = b1 - b0;
+  const vb = Array.from({ length: nb }, () => new Float64Array(T - 1));
+  const w = Array.from({ length: nb }, () => new Float64Array(T - 1));
+  const power = new Float64Array(nb);
+  for (let b = 0; b < nb; b++) {
+    for (let t = 0; t < T - 1; t++) {
+      const p = profiles[t], q = profiles[t + 1], i = b0 + b;
+      const zr = q.re[i] * p.re[i] + q.im[i] * p.im[i]; // q * conj(p)
+      const zi = q.im[i] * p.re[i] - q.re[i] * p.im[i];
+      vb[b][t] = ((Math.atan2(zi, zr) * lam) / (4 * Math.PI)) * prf;
+      w[b][t] = Math.hypot(zr, zi);
+    }
+    for (let t = 0; t < T; t++) power[b] += Math.hypot(profiles[t].re[b0 + b], profiles[t].im[b0 + b]);
+  }
+
+  // range-gated: keep the stronger half of the bins, measure what phone motion leaves unexplained
+  const residualStd = (b) => {
+    const v = bandFilter(vb[b], prf, 0.3, 3).slice(skip);
+    const { fit } = lstsq(V, v);
+    return std(v.map((x, t) => x - fit[t]));
+  };
+  const zonePow = Array.from(power.slice(z0, z1)).sort((x, y) => x - y);
+  const median = zonePow[Math.floor(zonePow.length / 2)];
+  const indepPerBin = [];
+  for (let b = z0; b < z1; b++) if (power[b] > median) indepPerBin.push(residualStd(b));
+
+  // where is the independently moving thing? echo-power-weighted centre over the wide window
+  const widePow = Array.from(power).sort((x, y) => x - y);
+  const wideMedian = widePow[Math.floor(nb / 2)];
+  let sw = 0, sd = 0;
+  for (let b = 0; b < nb; b++) {
+    if (power[b] <= wideMedian) continue;
+    const wgt = residualStd(b) * power[b];
+    sw += wgt;
+    sd += wgt * lagToDistance(b0 + b - pre, fs);
+  }
+  const movingAtM = sw ? sd / sw : NaN;
+  indepPerBin.sort((x, y) => y - x);
+  const top = indepPerBin.slice(0, 5);
+  const indep = top.reduce((s, x) => s + x, 0) / (top.length || 1);
+
+  // whole scene: power-weighted average velocity vs phone motion
+  const avg = new Float64Array(T - 1);
+  for (let t = 0; t < T - 1; t++) {
+    let s = 0, ws = 0;
+    for (let b = z0; b < z1; b++) { s += vb[b][t] * w[b][t]; ws += w[b][t]; }
+    avg[t] = ws ? s / ws : 0;
+  }
+  const ve = bandFilter(avg, prf, 0.3, 3).slice(skip);
+  const { fit } = lstsq(V, ve);
+  const resid = ve.map((x, t) => x - fit[t]);
+  const varVe = std(ve) ** 2;
+  const explained = varVe > 0 ? 1 - std(resid) ** 2 / varVe : 0;
+  return { indep, explained, movingAtM, ve, vPhone: fit, prf };
+}
+
 const DSP = {
   SPEED_OF_SOUND, nextPow2, fft, makeChirp, makeSequence, analyticXcorr, magnitude,
   findAnchors, extractProfiles, subtractProfile, lagToDistance, distanceToLag,
-  profileMetrics, frequencyResponse,
+  profileMetrics, frequencyResponse, bandFilter, movementFeatures,
 };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = DSP;
