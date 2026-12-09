@@ -43,6 +43,10 @@ With the thresholds fitted on one round and tested on the other, the first two r
 
 Other observations: on the iPhone tested, the left audio channel drives the bottom speaker and the right drives the top earpiece, which is much quieter. The near zone (0 to 15 cm) is dominated by reflections from the hand holding the phone.
 
+## Updating the demo
+
+When `app.js`, `dsp.js` or `style.css` change, bump the `?v=` number on their links in `index.html` so browsers don't keep serving a cached copy (GitHub Pages lets browsers cache files for 10 minutes).
+
 ## Running it
 
 It's a static page with no build step and no dependencies.
