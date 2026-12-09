@@ -429,10 +429,33 @@ function movementFeatures(profiles, opts) {
   return { indep, explained: best.explained, lagMs: best.lagMs, movingAtM, ve, vPhone: best.fit, prf };
 }
 
+// How far the echoes in the face zone sit above the noise floor, in dB.
+// The floor is measured just before each chirp's direct sound (300-900 samples early), where the
+// previous chirp's echoes have died away; it rises with loud broadband noise such as jingling keys.
+// Loud noise scrambles echo phase and would otherwise read as independent motion.
+function echoSnr(corr, anchors, perChirp, { fs, pre, rmin = 0.15, rmax = 0.5 }) {
+  let nf = 0, n = 0;
+  for (const a of anchors) {
+    const g = Math.hypot(corr.re[a], corr.im[a]) || 1;
+    for (let k = Math.max(0, a - 900); k < a - 300; k++) { nf += Math.hypot(corr.re[k], corr.im[k]) / g; n++; }
+  }
+  nf = n ? nf / n : 0;
+  const z0 = Math.ceil(pre + distanceToLag(rmin, fs)), z1 = Math.floor(pre + distanceToLag(rmax, fs));
+  const zone = [];
+  for (let i = z0; i < z1; i++) {
+    let s = 0;
+    for (const q of perChirp) s += Math.hypot(q.re[i], q.im[i]);
+    zone.push(s / perChirp.length);
+  }
+  zone.sort((x, y) => x - y);
+  const med = zone[zone.length >> 1];
+  return { floorDb: 20 * Math.log10(nf || 1e-12), snrDb: nf ? 20 * Math.log10(med / nf) : Infinity };
+}
+
 const DSP = {
   SPEED_OF_SOUND, nextPow2, fft, makeChirp, makeSequence, analyticXcorr, magnitude,
   findAnchors, extractProfiles, subtractProfile, lagToDistance, distanceToLag,
-  profileMetrics, frequencyResponse, bandFilter, movementFeatures,
+  profileMetrics, frequencyResponse, bandFilter, movementFeatures, echoSnr,
 };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = DSP;

@@ -296,7 +296,8 @@
     // on-screen profile uses the bottom speaker only in alternate mode; the upload has everything
     const shown = alt ? anchors.filter((_, c) => c % 2 === 0) : anchors;
     const { avg, perChirp } = DSP.extractProfiles(corr, shown, PRE, len);
-    return { chirp, rec, anchors, avg, perChirp, peakSample, playStartPerfMs, alternate: alt };
+    const snr = DSP.echoSnr(corr, shown, perChirp, { fs: state.ctx.sampleRate, pre: PRE });
+    return { chirp, rec, anchors, avg, perChirp, peakSample, playStartPerfMs, alternate: alt, snr };
   }
 
   async function calibrate() {
@@ -467,7 +468,7 @@
     try {
       for (let s = 3; s > 0; s--) {
         showCheck('busy', `Starting in ${s}`,
-          'Phone still, at selfie distance. When it starts, move your head toward the phone and back, 2-3 times.');
+          'Phone still, about a foot from your face. When it starts, move your head toward the phone and back, 2-3 times.');
         await sleep(1000);
       }
       showCheck('busy', 'Move your head toward the phone and back', 'Keep the phone still.');
@@ -475,7 +476,8 @@
       $('label').value = label || 'check';
       const A = parseFloat($('chkIndep').value), B = parseFloat($('chkExpl').value) / 100;
       const Dmin = parseFloat($('chkDist').value);
-      let m = null;
+      const Smin = parseFloat($('chkSnr').value);
+      let m = null, snr = null;
       showCheck('busy', 'Analysing...', '');
       const msg = await recordHold(6, { target: 'check' }, (r, p) => {
         if (!r.motion || r.motion.length < 50) return { check: { error: 'no motion data' } };
@@ -483,8 +485,10 @@
           fs: p.fs, period: p.speaker === 'alt' ? 2 * p.period : p.period, f0: p.f0, f1: p.f1, pre: PRE,
           motion: r.motion, playStartPerfMs: r.playStartPerfMs,
         });
-        return { check: { indep: m.indep, explained: m.explained, movingAtM: m.movingAtM, A, B, Dmin,
-          live: m.indep > A && m.explained < B && m.movingAtM * 100 >= Dmin } };
+        snr = r.snr;
+        return { check: { indep: m.indep, explained: m.explained, movingAtM: m.movingAtM, A, B, Dmin, Smin,
+          snrDb: snr.snrDb, floorDb: snr.floorDb,
+          live: snr.snrDb >= Smin && m.indep > A && m.explained < B && m.movingAtM * 100 >= Dmin } };
       }, { background: true });
       $('label').value = label;
       if (!m) throw new Error('No motion sensor data was recorded. The check needs a phone with motion sensors.');
@@ -494,7 +498,11 @@
         { ok: okPhone, label: 'Not explained by phone motion', value: `${(m.explained * 100).toFixed(0)}% (needs < ${(B * 100).toFixed(0)}%)` },
         { ok: okDist, label: 'At face distance', value: `${(m.movingAtM * 100).toFixed(0)} cm (needs ≥ ${Dmin})` },
       ];
-      if (!okMove) {
+      const okSnr = snr.snrDb >= Smin;
+      rows.unshift({ ok: okSnr, label: 'Clear echo above the noise', value: `${snr.snrDb.toFixed(0)} dB (needs ≥ ${Smin})` });
+      if (!okSnr) {
+        showCheck('warn', 'Too noisy', 'Background noise is drowning out the echo, so movement can\'t be measured. Try somewhere quieter.', rows);
+      } else if (!okMove) {
         showCheck('bad', 'Not live', 'Nothing in front moved on its own. A screen or a still photo looks like this. If you are real, move your head a bit more.', rows);
       } else if (!okPhone) {
         showCheck('bad', 'Not live', 'The echo moved the way the phone moved. Keep the phone still and move your head instead.', rows);
@@ -547,6 +555,9 @@
     'face-still': 'Phone still, face about 12 in away, hold still.',
     'phone-move-screen': 'Aim at the screen (video playing) and move the PHONE toward it and back, 2-3 times.',
     'paper-move': 'Phone still. Move the PAPER toward the phone and back, 2-3 times.',
+    'keys': 'Phone still, face OUT of the way. Jingle KEYS about 10 in in front of the phone the whole time.',
+    'keys-far': 'Phone still, face out of the way. Jingle KEYS about 3 ft away or behind the phone.',
+    'hand': 'Phone still, face out of the way. Move your HAND toward the phone and back, 2-3 times.',
   };
   const how = (t) => (HOW[t] ? ' ' + HOW[t] : '');
 

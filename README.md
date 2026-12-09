@@ -15,7 +15,9 @@ This is an experiment and has been tested on one person and one phone (iPhone, S
 5. The phase of the echo at each distance is tracked from chirp to chirp, which gives how fast whatever is at that distance moves toward or away from the phone, down to fractions of a millimetre.
 6. The accelerometer is converted to phone velocity and regressed out of the echo velocity. What remains is movement the phone's own motion can't explain.
 
-Three rules decide the result:
+First, a noise check: the echoes at face distance must sit at least 12 dB above the noise floor, measured just before each chirp. Loud broadband noise, like jingling keys, scrambles the echo phase and otherwise reads as independent motion; a recording that fails this returns "Too noisy" instead of a result.
+
+Then three rules decide the result:
 
 | Rule | Measured as | Default | Catches |
 |---|---|---|---|
@@ -36,6 +38,18 @@ Processing details: the accelerometer is integrated to velocity in the frequency
 | Phone moved toward the monitor to fake it | 7/8 rejected |
 | Paper moved toward the phone by hand | 7/8 rejected |
 | Face held still (no movement) | 8/8 rejected |
+
+**Noise session** (added after a tester found that jingling keys passed the check):
+
+| Recording | Echo above noise | Result |
+|---|---|---|
+| Keys jingled about 10 in from the phone | 4 to 6 dB | 6/6 "Too noisy" (all 6 passed as live before the noise check) |
+| Keys jingled about 3 ft away, nothing moving near the phone | 6 to 10 dB | 6/6 "Too noisy" |
+| Face and hand recordings | 18 to 24 dB | pass the noise check |
+
+None of the 216 earlier recordings fall under the 12 dB cutoff (real faces 20 dB or more), so no earlier result changed.
+
+**Known gap:** a hand, or any object, moved toward the phone and back at face distance in a quiet room is genuine independent motion and can pass (1 of 3 hand recordings did). The check proves something moved independently at face distance, not that it was a face; pairing it with a camera-based face check, or requiring the smooth in-and-out path of a whole head, would close this.
 
 With the thresholds fitted on one round and tested on the other, the first two rules alone separated face from the video attacks in about 88% of recordings.
 
