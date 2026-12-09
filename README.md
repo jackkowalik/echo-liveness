@@ -19,9 +19,13 @@ Three rules decide the result:
 
 | Rule | Measured as | Default | Catches |
 |---|---|---|---|
-| Something moved on its own | echo velocity left after removing phone motion, strongest distances | > 13 mm/s | a video on a screen (the face in the video moves, the screen doesn't), a still photo |
+| Something moved on its own | echo motion left after removing phone motion, strongest distances (score, see note) | > 13 | a video on a screen (the face in the video moves, the screen doesn't), a still photo |
 | Not explained by the phone | share of the echo movement the accelerometer explains | < 65% | waving the phone at a screen or photo to fake movement |
 | At face distance | echo-weighted distance of the independently moving thing | ≥ 19 cm | most printed photos: paper reflects like a mirror and only echoes back strongly when held close |
+
+Note on the first rule: the score is computed from echo phase change in mm/s units, but it is not a true velocity. A 20 kHz sweep gives range cells about 9 mm deep, and a face moving a few centimetres crosses one every couple of chirps, so the phase in a cell scrambles rather than tracking a surface. The score really measures how much the echo near face distance changes in a way the phone's motion can't explain. Phase also wraps above about 140 mm/s (quarter wavelength per chirp at 12 kHz and 20 chirps/s), so very fast head movement isn't measured faithfully.
+
+Processing details: the accelerometer is integrated to velocity in the frequency domain over 0.3 to 3 Hz with soft band edges, and the filter's edge effects are trimmed from both ends of each trace. Searching for the best sensor-to-audio time offset (−150 to +150 ms) was tested and not adopted: it raised the explained share for real faces as much as for attacks. `node test/compare.js runs/<day>/*_hold_*.json` reruns that comparison.
 
 **Movement session** (handheld, 6 s per recording, 8 recordings per type):
 

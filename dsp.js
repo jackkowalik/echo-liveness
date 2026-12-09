@@ -256,7 +256,9 @@ function frequencyResponse(rec, anchor, chirp, fs, f0, f1, points = 80) {
 
 // Keep only lo..hi Hz of a real series (FFT mask). With integrate=true also divide by j*2*pi*f,
 // which turns acceleration into velocity without the drift of a running sum.
-function bandFilter(x, fs, lo, hi, integrate = false) {
+// edge > 0 rolls the band edges off with a raised cosine over `edge` Hz instead of a hard cut,
+// which reduces ringing at the start and end of short traces.
+function bandFilter(x, fs, lo, hi, integrate = false, edge = 0) {
   const n = x.length;
   const N = nextPow2(n);
   const re = new Float64Array(N), im = new Float64Array(N);
@@ -268,7 +270,14 @@ function bandFilter(x, fs, lo, hi, integrate = false) {
   for (let k = 0; k < N; k++) {
     const f = ((k <= N / 2 ? k : k - N) * fs) / N;
     const af = Math.abs(f);
-    if (af < lo || af > hi) { re[k] = 0; im[k] = 0; continue; }
+    let g = 1;
+    if (edge > 0) {
+      if (af < lo - edge || af > hi + edge || af === 0) g = 0;
+      else if (af < lo) g = 0.5 - 0.5 * Math.cos((Math.PI * (af - (lo - edge))) / edge);
+      else if (af > hi) g = 0.5 + 0.5 * Math.cos((Math.PI * (af - hi)) / edge);
+    } else if (af < lo || af > hi) g = 0;
+    if (!g) { re[k] = 0; im[k] = 0; continue; }
+    re[k] *= g; im[k] *= g;
     if (integrate) {
       const w = 2 * Math.PI * f;
       const r = re[k], q = im[k];
@@ -323,11 +332,16 @@ const std = (a) => {
 // profiles: per-chirp complex range profiles (normalised to the direct path), chirps `period` samples apart.
 // motion: rows [tMs, accX, accY, accZ, ...] from devicemotion; playStartPerfMs: when chirp 0 left the speaker.
 // Returns
-//   indep: mm/s of echo movement the phone's own motion can't explain (top 5 distance bins) -> high for a real moving face
+//   indep: score of echo motion the phone's own motion can't explain (top 5 distance bins). It is built from
+//     phase change in mm/s units, but a face moving centimetres crosses ~9 mm range cells every couple of
+//     chirps, so it behaves more like "how much the echo decorrelates" than a true velocity.
 //   explained: share of whole-scene echo movement explained by phone motion -> high when the phone did the moving
-//   ve / vPhone: the two velocity traces (mm/s) for plotting
+//   lagMs: accelerometer-to-audio offset that fit best (searched over lagsMs)
+//   ve / vPhone: the two traces for plotting
+// Options lagsMs, edgeHz and trimEnd exist so old and new processing can be compared on saved recordings.
 function movementFeatures(profiles, opts) {
-  const { fs, period, f0, f1, pre, motion, playStartPerfMs, rmin = 0.15, rmax = 0.5, locMin = 0.05, locMax = 0.6 } = opts;
+  const { fs, period, f0, f1, pre, motion, playStartPerfMs, rmin = 0.15, rmax = 0.5, locMin = 0.05, locMax = 0.6,
+    lagsMs = [0], edgeHz = 0.2, trimEnd = true } = opts;
   const prf = fs / period;
   const lam = (SPEED_OF_SOUND / ((f0 + f1) / 2)) * 1000; // mm
   // bins cover the wider "where is it" window; the decision features use only rmin..rmax
@@ -335,17 +349,21 @@ function movementFeatures(profiles, opts) {
   const z0 = Math.ceil(pre + distanceToLag(rmin, fs)) - b0, z1 = Math.floor(pre + distanceToLag(rmax, fs)) - b0;
   const T = profiles.length;
   const skip = Math.floor(prf / 2);
+  const tail = trimEnd ? skip : 0; // filter ringing affects both ends of the trace
+  const bf = (x, integrate) => bandFilter(x, prf, 0.3, 3, integrate, edgeHz);
 
-  // phone velocity (x, y, z) at each chirp time, from the accelerometer
-  const tch = Array.from({ length: T }, (_, i) => playStartPerfMs + (i * period * 1000) / fs);
-  const interp = (col) => tch.map((t) => {
-    let j = 0;
-    while (j < motion.length - 2 && motion[j + 1][0] < t) j++;
-    const a = motion[j], b = motion[j + 1] || a;
-    const u = b[0] === a[0] ? 0 : Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
-    return (a[col] ?? 0) + u * ((b[col] ?? 0) - (a[col] ?? 0));
-  });
-  const V = [1, 2, 3].map((col) => bandFilter(interp(col), prf, 0.3, 3, true).map((x) => x * 1000).slice(1 + skip));
+  // phone velocity (x, y, z) at each chirp time, from the accelerometer, shifted by lagMs
+  const phoneVel = (lagMs) => {
+    const tch = Array.from({ length: T }, (_, i) => playStartPerfMs + lagMs + (i * period * 1000) / fs);
+    const interp = (col) => tch.map((t) => {
+      let j = 0;
+      while (j < motion.length - 2 && motion[j + 1][0] < t) j++;
+      const a = motion[j], b = motion[j + 1] || a;
+      const u = b[0] === a[0] ? 0 : Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
+      return (a[col] ?? 0) + u * ((b[col] ?? 0) - (a[col] ?? 0));
+    });
+    return [1, 2, 3].map((col) => bf(interp(col), true).map((x) => x * 1000).slice(1 + skip, T - tail));
+  };
 
   // per-bin radial velocity from the phase change between consecutive chirps
   const nb = b1 - b0;
@@ -363,9 +381,28 @@ function movementFeatures(profiles, opts) {
     for (let t = 0; t < T; t++) power[b] += Math.hypot(profiles[t].re[b0 + b], profiles[t].im[b0 + b]);
   }
 
+  // whole scene: power-weighted average velocity, compared with phone motion at each candidate lag;
+  // keep the lag where the phone explains the most (the sensor and audio clocks have unknown offsets)
+  const avg = new Float64Array(T - 1);
+  for (let t = 0; t < T - 1; t++) {
+    let s = 0, ws = 0;
+    for (let b = z0; b < z1; b++) { s += vb[b][t] * w[b][t]; ws += w[b][t]; }
+    avg[t] = ws ? s / ws : 0;
+  }
+  const ve = bf(avg, false).slice(skip, T - 1 - tail);
+  const varVe = std(ve) ** 2;
+  let best = null;
+  for (const lagMs of lagsMs) {
+    const Vl = phoneVel(lagMs);
+    const { fit } = lstsq(Vl, ve);
+    const explained = varVe > 0 ? 1 - std(ve.map((x, t) => x - fit[t])) ** 2 / varVe : 0;
+    if (!best || explained > best.explained) best = { lagMs, V: Vl, fit, explained };
+  }
+  const V = best.V;
+
   // range-gated: keep the stronger half of the bins, measure what phone motion leaves unexplained
   const residualStd = (b) => {
-    const v = bandFilter(vb[b], prf, 0.3, 3).slice(skip);
+    const v = bf(vb[b], false).slice(skip, T - 1 - tail);
     const { fit } = lstsq(V, v);
     return std(v.map((x, t) => x - fit[t]));
   };
@@ -389,19 +426,7 @@ function movementFeatures(profiles, opts) {
   const top = indepPerBin.slice(0, 5);
   const indep = top.reduce((s, x) => s + x, 0) / (top.length || 1);
 
-  // whole scene: power-weighted average velocity vs phone motion
-  const avg = new Float64Array(T - 1);
-  for (let t = 0; t < T - 1; t++) {
-    let s = 0, ws = 0;
-    for (let b = z0; b < z1; b++) { s += vb[b][t] * w[b][t]; ws += w[b][t]; }
-    avg[t] = ws ? s / ws : 0;
-  }
-  const ve = bandFilter(avg, prf, 0.3, 3).slice(skip);
-  const { fit } = lstsq(V, ve);
-  const resid = ve.map((x, t) => x - fit[t]);
-  const varVe = std(ve) ** 2;
-  const explained = varVe > 0 ? 1 - std(resid) ** 2 / varVe : 0;
-  return { indep, explained, movingAtM, ve, vPhone: fit, prf };
+  return { indep, explained: best.explained, lagMs: best.lagMs, movingAtM, ve, vPhone: best.fit, prf };
 }
 
 const DSP = {

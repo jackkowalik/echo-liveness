@@ -490,7 +490,7 @@
       if (!m) throw new Error('No motion sensor data was recorded. The check needs a phone with motion sensors.');
       const okMove = m.indep > A, okPhone = m.explained < B, okDist = m.movingAtM * 100 >= Dmin;
       const rows = [
-        { ok: okMove, label: 'Something moved on its own', value: `${m.indep.toFixed(0)} mm/s (needs > ${A})` },
+        { ok: okMove, label: 'Something moved on its own', value: `score ${m.indep.toFixed(0)} (needs > ${A})` },
         { ok: okPhone, label: 'Not explained by phone motion', value: `${(m.explained * 100).toFixed(0)}% (needs < ${(B * 100).toFixed(0)}%)` },
         { ok: okDist, label: 'At face distance', value: `${(m.movingAtM * 100).toFixed(0)} cm (needs ≥ ${Dmin})` },
       ];

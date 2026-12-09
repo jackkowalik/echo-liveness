@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>echo-liveness</title>
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <main>
@@ -121,7 +121,7 @@
         <label>Range max (cm) <input id="rmax" type="number" value="50" step="5"></label>
         <label>Spread threshold (cm) <input id="thr" type="number" value="1.5" step="0.1"></label>
         <label>Min echo SNR <input id="minSnr" type="number" value="6" step="1"></label>
-        <label>Check: min independent movement (mm/s) <input id="chkIndep" type="number" value="13" step="0.5"></label>
+        <label>Check: min independent motion score <input id="chkIndep" type="number" value="13" step="0.5"></label>
         <label>Check: max explained by phone (%) <input id="chkExpl" type="number" value="65" step="1"></label>
         <label>Check: min distance of moving echo (cm) <input id="chkDist" type="number" value="19" step="1"></label>
       </div>
@@ -141,7 +141,7 @@
     </section>
   </details>
 </main>
-<script src="dsp.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="dsp.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
