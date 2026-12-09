@@ -1,6 +1,6 @@
 # echo-liveness
 
-Acoustic face liveness in the browser. The phone plays a chirp, the microphone records the echo, and the phone's motion sensors measure how the phone itself is moving. The check asks one physical question: **did something at face distance move on its own, independently of the phone?**
+Acoustic face liveness in the browser. The phone plays a chirp, the microphone records the echo, and the phone's motion sensors measure how the phone itself is moving. The check asks one physical question: did something at face distance move on its own, independently of the phone?
 
 **Demo:** https://jackkowalik.github.io/echo-liveness/ (open it on a phone, turn the volume up)
 
