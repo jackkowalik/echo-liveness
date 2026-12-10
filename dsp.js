@@ -341,7 +341,7 @@ const std = (a) => {
 // Options lagsMs, edgeHz and trimEnd exist so old and new processing can be compared on saved recordings.
 function movementFeatures(profiles, opts) {
   const { fs, period, f0, f1, pre, motion, playStartPerfMs, rmin = 0.15, rmax = 0.5, locMin = 0.05, locMax = 0.6,
-    lagsMs = [0], edgeHz = 0.2, trimEnd = true } = opts;
+    lagsMs = [0], edgeHz = 0.2, trimEnd = true, gyro = false } = opts;
   const prf = fs / period;
   const lam = (SPEED_OF_SOUND / ((f0 + f1) / 2)) * 1000; // mm
   // bins cover the wider "where is it" window; the decision features use only rmin..rmax
@@ -362,7 +362,11 @@ function movementFeatures(profiles, opts) {
       const u = b[0] === a[0] ? 0 : Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0])));
       return (a[col] ?? 0) + u * ((b[col] ?? 0) - (a[col] ?? 0));
     });
-    return [1, 2, 3].map((col) => bf(interp(col), true).map((x) => x * 1000).slice(1 + skip, T - tail));
+    const acc = [1, 2, 3].map((col) => bf(interp(col), true).map((x) => x * 1000).slice(1 + skip, T - tail));
+    // gyro: rotation rates (deg/s) are already velocity-like; a hand pivoting at the wrist moves the
+    // phone toward the target in proportion to them, with a lever arm the regression learns
+    const rot = gyro ? [7, 8, 9].map((col) => bf(interp(col), false).slice(1 + skip, T - tail)) : [];
+    return [...acc, ...rot];
   };
 
   // per-bin radial velocity from the phase change between consecutive chirps

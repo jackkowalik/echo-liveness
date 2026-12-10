@@ -59,6 +59,36 @@ With the thresholds fitted on one round and tested on the other, the first two r
 - **Empty-room calibration.** Subtracting a recording taken with nothing in front of the phone fails handheld, because the hand within 15 cm of the speaker changes from one tap to the next.
 - **Breathing and pulse handheld.** With the phone propped up, the echo phase tracked face motion of 2 to 4 mm against a background stable to 0.3 mm. Handheld, the phone's own movement is 10 to 50 times larger. This matches what SonarGuard2 reports about lip motion being too weak and moving to whole-face motion.
 
+## Camera + echo motion agreement (research mode)
+
+An experiment with the front camera, kept out of the main check. The question: when the camera sees a face move toward the phone, does the echo move at the same moment?
+
+**Method.**
+
+1. During a recording, the front camera runs MediaPipe Face Landmarker in the browser (about 30 fps on the iPhone tested). Each frame is stamped with `performance.now()`, the same clock as the chirp schedule and the motion sensors, plus the frame's capture time from `requestVideoFrameCallback`.
+2. Face size per frame is the mean of three rigid landmark spans in pixels: the outer eye corners, the nose bridge to the chin, and the face edges. Rigid spans are used so expressions don't change the size, and three are averaged so a head turn doesn't fake a size change.
+3. The log of face size is resampled onto the chirp times (20 per second) and differentiated. The rate of change of log size is the relative approach speed seen by the camera, with no need to know the face's real size or distance.
+4. The echo side is the power-weighted echo velocity in the 15 to 50 cm zone, from echo phase change between chirps, **before** the phone's motion is subtracted (the camera also sees phone and face motion combined).
+5. Both signals are band-passed to 0.3 to 3 Hz, and their normalised cross-correlation is computed with the camera signal shifted from -50 to +300 ms to absorb the delay between camera capture and audio. The score is the highest positive correlation: approaching on camera must match approaching in the echo.
+6. Chirp timing stays fixed, the comparison uses only motion over time (never the face's absolute size against the echo distance), and the decision is a plain threshold, not a trained model.
+
+**Results** (one person, iPhone, 28 recordings, phone handheld):
+
+| Recording | Face seen | Camera-echo correlation | Echo rules alone |
+|---|---|---|---|
+| Face moving toward the phone and back | 100% | 0.54 to 0.82 | 6/7 accepted |
+| Face video on a still monitor | 19 to 100% | 0.29 or less | 3/3 rejected |
+| Hand moved toward the phone, no face | 0% | none | 3/3 rejected |
+| Phone moved toward a screen showing the face | 79 to 100% | 0.32 to 0.89 | 7/7 rejected (phone explains 59 to 87%) |
+| Laptop showing the face, moved toward the phone by hand | 72 to 100% | 0.29 to 0.90 | 1/4 passed |
+| Phone handheld at a laptop showing the face, slow hand drift | 100% | 0.88 to 0.95 | 2/4 passed |
+
+**What it adds and what it doesn't.** A real face moving gives camera and echo motion that rise and fall together. The best alignment for faces ranged from -0.05 to +0.3 s (two at the edge of the search window), less consistent than the roughly 0.1 s seen for moved screens, so the window may need widening with more data. A video on a still screen shows a moving face with a flat echo, so the two disagree, and anything with no face in view (a hand, keys, objects) is rejected outright. Combined with the echo rules, this closes the hand and object gap and is the natural check against injected video, where the real room's echo can't follow a fake face. It did **not** reduce the attacks that got through here: all three were a screen showing a face moving physically relative to the phone, and in that case camera and echo genuinely agree. Telling that apart needs a flatness cue, for example motion parallax: a real head moves against a still background, while a moved screen carries the face, the video's background and its bezel together, and a moving phone shifts the whole frame at once.
+
+**Gyroscope.** Adding the gyroscope's rotation rates to the phone-motion regression (option `gyro: true` in `movementFeatures`) caught one of the two slow-drift attacks but also raised the explained share for real faces (one real face then failed), so it is off by default.
+
+`analysis/camera_echo.js` reproduces the correlation from recordings saved by `server.py`.
+
 Other observations: on the iPhone tested, the left audio channel drives the bottom speaker and the right drives the top earpiece, which is much quieter. The near zone (0 to 15 cm) is dominated by reflections from the hand holding the phone.
 
 ## Updating the demo
@@ -102,6 +132,7 @@ Collapsed at the bottom of the page:
 - **Speaker:** play the chirp from both speakers, the left or right channel only, or alternate between them.
 - **Dataset session:** guided recordings that cycle through targets in rounds, so slow drift doesn't line up with one class.
 - **Save JSON:** the raw recording, profiles, parameters and motion data of the last run.
+- **Camera (face landmarks):** turns on the front camera and logs MediaPipe face landmarks during recordings, for the camera-echo experiment above. Frames are processed on the phone; nothing is uploaded unless the page is served by `server.py`. The MediaPipe library and model load from jsDelivr and Google's model storage.
 
 `analysis/` holds the Python scripts used for the results above. They are exploratory and read the recordings saved by `server.py`; `move3.py` is the analysis behind the current check.
 
@@ -109,6 +140,7 @@ Collapsed at the bottom of the page:
 
 - **Data from more people and devices**, including Android, and attacks designed to beat the current rules: stiffer cards held steadily at face distance, tablets moved on a stand, curved prints.
 - **A better phone-motion measure** that still passes when the user's hand moves along with their head.
+- **Flat-versus-3D cue from the camera** (motion parallax between the face and its surroundings), to catch a screen showing a face moved at face distance.
 - **Shape from two speakers.** Alternating the top and bottom speakers gives two views of the face from different heights.
 - **Echo-phase micro-motion on still devices** (laptops, desktops), where breathing is visible.
 - **Native mobile app** with direct access to individual microphones and speakers.

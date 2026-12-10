@@ -88,6 +88,9 @@
       playStartPerfMs: r.playStartPerfMs,
       outputLatency: state.ctx.outputLatency ?? null,
       baseLatency: state.ctx.baseLatency ?? null,
+      camera: r.camera
+        ? { columns: CAM_COLUMNS, rows: r.camera.map((row) => row.map((v) => (v == null ? null : +(+v).toFixed(5)))) }
+        : null,
       motion: r.motion
         ? { columns: MOTION_COLUMNS, rows: r.motion.map((row) => row.map((v) => (v == null ? null : +(+v).toFixed(5)))) }
         : null,
@@ -264,6 +267,69 @@
       if (hz <= 1) setStatus('No motion data. This device or browser may not have the sensors.');
     }, 1500);
   }
+
+  // ---------- camera: MediaPipe face landmarks (research only) ----------
+  // Logs a few rigid face points per frame on the same clock (performance.now) as the chirps and
+  // the accelerometer, so face motion seen by the camera can be compared offline with echo motion.
+  const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const MP_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+  // outer eye corners, nose bridge, nose tip, chin, forehead, face edges, mouth corners
+  const CAM_POINTS = [33, 263, 168, 1, 152, 10, 234, 454, 61, 291];
+  const CAM_COLUMNS = ['tMs', 'captureMs', 'faces', 'w', 'h', ...CAM_POINTS.flatMap((i) => [`x${i}`, `y${i}`, `z${i}`])];
+  state.camOn = false;
+  state.camRec = null;
+
+  async function enableCamera() {
+    if (state.camOn) return;
+    const btn = $('btnCam');
+    btn.disabled = true;
+    try {
+      btn.textContent = 'Camera: starting...';
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+      });
+      const v = $('camVideo');
+      v.srcObject = stream;
+      v.hidden = false;
+      await v.play();
+      btn.textContent = 'Camera: loading face model...';
+      const { FilesetResolver, FaceLandmarker } = await import(`${MP}/vision_bundle.mjs`);
+      const files = await FilesetResolver.forVisionTasks(`${MP}/wasm`);
+      const make = (delegate) => FaceLandmarker.createFromOptions(files, {
+        baseOptions: { modelAssetPath: MP_MODEL, delegate }, runningMode: 'VIDEO', numFaces: 1,
+      });
+      let lm;
+      try { lm = await make('GPU'); } catch (e) { lm = await make('CPU'); }
+      state.camOn = true;
+      let frames = 0, seen = 0;
+      const t0 = performance.now();
+      const onFrame = (now, meta) => {
+        const t = performance.now();
+        let res = null;
+        try { res = lm.detectForVideo(v, t); } catch (e) { /* skip frame */ }
+        frames++;
+        const pts = res && res.faceLandmarks && res.faceLandmarks[0];
+        if (pts) seen++;
+        if (state.camRec) {
+          const row = [t, meta && meta.captureTime != null ? meta.captureTime : null, pts ? 1 : 0, v.videoWidth, v.videoHeight];
+          for (const i of CAM_POINTS) row.push(pts ? pts[i].x : null, pts ? pts[i].y : null, pts ? pts[i].z : null);
+          state.camRec.push(row);
+        }
+        if (frames % 15 === 0) {
+          const fps = frames / ((performance.now() - t0) / 1000);
+          btn.textContent = `Camera on (${fps.toFixed(0)} fps, face ${pts ? 'seen' : 'not seen'})`;
+        }
+        v.requestVideoFrameCallback(onFrame);
+      };
+      if (!v.requestVideoFrameCallback) throw new Error('requestVideoFrameCallback not supported');
+      v.requestVideoFrameCallback(onFrame);
+    } catch (e) {
+      btn.textContent = 'Camera failed';
+      btn.disabled = false;
+      setStatus('Camera failed: ' + e.message);
+    }
+  }
+
   const MOTION_COLUMNS = ['tMs', 'accX', 'accY', 'accZ', 'accGX', 'accGY', 'accGZ',
     'rotAlpha', 'rotBeta', 'rotGamma', 'orientAlpha', 'orientBeta', 'orientGamma'];
 
@@ -381,12 +447,15 @@
     const periodS = Math.max(0.05, base.dur + 0.03);
     const p = { ...base, period: Math.round(periodS * base.fs), count: Math.round(secs / periodS) };
     state.motionRec = state.motionOn ? [] : null;
+    state.camRec = state.camOn ? [] : null;
     let r;
     try {
       r = await runOnce(p, p.count);
     } finally {
       r && (r.motion = state.motionRec);
+      r && (r.camera = state.camRec);
       state.motionRec = null;
+      state.camRec = null;
     }
     const a = analyse(r, p);
     showVerdict(a);
@@ -395,7 +464,8 @@
     state.lastRun = { r, p };
     state.last = { ...buildPayload('hold', p, r, a), ...(extra || {}), ...((post && post(r, p)) || {}) };
     $('btnSave').disabled = false;
-    const mot = r.motion ? ` Motion samples: ${r.motion.length}.` : ' No motion data.';
+    let mot = r.motion ? ` Motion samples: ${r.motion.length}.` : ' No motion data.';
+    if (r.camera) mot += ` Camera frames: ${r.camera.length} (face in ${r.camera.filter((x) => x[2]).length}).`;
     if (opts.background) {
       upload(state.last).then((up) => up && setStatus('Check saved.' + mot + up));
       return mot;
@@ -550,13 +620,14 @@
 
   // What to do for each known target; shown in the prompt while it records.
   const HOW = {
-    'face-move': 'Phone still. Move your HEAD toward the phone and back, slowly, 2-3 times.',
+    'face-move': 'Phone still, about a foot from your face. Move your HEAD toward the phone and back, slowly, 2-3 times.',
     'screen-move': 'Phone still, aimed at the screen. Video of your face moving plays on the screen.',
     'face-still': 'Phone still, face about 12 in away, hold still.',
     'phone-move-screen': 'Aim at the screen (video playing) and move the PHONE toward it and back, 2-3 times.',
     'paper-move': 'Phone still. Move the PAPER toward the phone and back, 2-3 times.',
     'keys': 'Phone still, face OUT of the way. Jingle KEYS about 10 in in front of the phone the whole time.',
     'keys-far': 'Phone still, face out of the way. Jingle KEYS about 3 ft away or behind the phone.',
+    'device-move': 'Phone still. Hold another PHONE, TABLET or LAPTOP showing your face about a foot away and move IT toward the phone and back, 2-3 times.',
     'hand': 'Phone still, face out of the way. Move your HAND toward the phone and back, 2-3 times.',
   };
   const how = (t) => (HOW[t] ? ' ' + HOW[t] : '');
@@ -828,6 +899,7 @@
   $('btnLive').onclick = toggleLive;
   $('btnHold').onclick = hold;
   $('btnMotion').onclick = enableMotion;
+  $('btnCam').onclick = enableCamera;
   $('btnSession').onclick = runSession;
   $('btnCheck').onclick = livenessCheck;
   $('btnStart').onclick = start;

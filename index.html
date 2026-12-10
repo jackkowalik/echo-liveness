@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>echo-liveness</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <main>
@@ -54,7 +54,9 @@
       <button id="btnLive" disabled>Live</button>
       <button id="btnHold" disabled>Hold 10 s</button>
       <button id="btnSave" disabled>Save JSON</button>
+      <button id="btnCam">Camera (face landmarks)</button>
     </div>
+    <video id="camVideo" playsinline muted autoplay hidden style="width:120px;transform:scaleX(-1);border-radius:8px"></video>
     <div class="controls">
       <input id="label" placeholder="label: face, paper, screen..." aria-label="What is in front of the device">
       <label class="inline">Speaker
@@ -79,7 +81,7 @@
       <summary>Dataset session</summary>
       <div class="grid">
         <label>Targets, in order (comma separated)
-          <input id="sTargets" value="face-move, screen-move, face-still, phone-move-screen, paper-move"></label>
+          <input id="sTargets" value="face-move, screen-move, device-move, phone-move-screen, paper-move"></label>
         <label>Recordings per target per round <input id="sReps" type="number" value="4" min="1"></label>
         <label>Rounds <input id="sRounds" type="number" value="2" min="1"></label>
         <label>Seconds per recording <input id="sSecs" type="number" value="6" min="2" step="1"></label>
@@ -143,7 +145,7 @@
     </section>
   </details>
 </main>
-<script src="dsp.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="dsp.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
