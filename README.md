@@ -10,12 +10,12 @@ This is an experiment and has been tested on one person and one phone (iPhone, S
 
 1. **Start** asks for microphone and motion-sensor access.
 2. **Run check** counts down, then records 6 seconds while you hold the phone still at selfie distance and move your head toward it and back, 2 to 3 times.
-3. During the recording the phone plays a 20 ms linear chirp from 2 to 22 kHz, 20 times a second. The browser's echo cancellation, noise suppression and auto gain are turned off.
+3. During the recording the phone plays a 20 ms linear chirp from 2 to 22 kHz, 20 times a second. The browser's echo cancellation, noise suppression and auto gain are all turned off.
 4. Each chirp is cross-correlated with what the microphone heard, giving an echo-by-distance profile. The delay of each echo gives its distance; the theoretical resolution with a 20 kHz sweep is under 1 cm.
 5. The phase of the echo at each distance is tracked from chirp to chirp, which gives how fast whatever is at that distance moves toward or away from the phone, down to fractions of a millimetre.
 6. The accelerometer is converted to phone velocity and regressed out of the echo velocity. What remains is movement the phone's own motion can't explain.
 
-First, a noise check: the echoes at face distance must sit at least 12 dB above the noise floor, measured just before each chirp. Loud broadband noise, like jingling keys, scrambles the echo phase and otherwise reads as independent motion; a recording that fails this returns "Too noisy" instead of a result.
+The echoes at face distance must sit at least 12 dB above the noise floor, measured just before each chirp. Loud broadband noise, like jingling keys, scrambles the echo phase and otherwise reads as independent motion. A recording that fails that check returns "Too noisy".
 
 Then three rules decide the result:
 
@@ -27,7 +27,7 @@ Then three rules decide the result:
 
 Note on the first rule: the score is computed from echo phase change in mm/s units, but it is not a true velocity. A 20 kHz sweep gives range cells about 9 mm deep, and a face moving a few centimetres crosses one every couple of chirps, so the phase in a cell scrambles rather than tracking a surface. The score really measures how much the echo near face distance changes in a way the phone's motion can't explain. Phase also wraps above about 140 mm/s (quarter wavelength per chirp at 12 kHz and 20 chirps/s), so very fast head movement isn't measured faithfully.
 
-Processing details: the accelerometer is integrated to velocity in the frequency domain over 0.3 to 3 Hz with soft band edges, and the filter's edge effects are trimmed from both ends of each trace. Searching for the best sensor-to-audio time offset (−150 to +150 ms) was tested and not adopted: it raised the explained share for real faces as much as for attacks. `node test/compare.js runs/<day>/*_hold_*.json` reruns that comparison.
+The accelerometer is integrated to velocity in the frequency domain over 0.3 to 3 Hz with soft band edges, and the filter's edge effects are trimmed from both ends of each trace. Searching for the best sensor-to-audio time offset (−150 to +150 ms) was tested and not adopted: it raised the explained share for real faces as much as for attacks.
 
 **Movement session** (handheld, 6 s per recording, 8 recordings per type):
 
@@ -55,7 +55,7 @@ With the thresholds fitted on one round and tested on the other, the first two r
 
 **What did not work:**
 
-- **Telling a still face from paper or a screen by echo shape.** Handheld, the echo from a face 30 cm away is about 30 dB below the direct sound and sits in clutter from the hand, arm and room. A classifier on echo strength and movement profiles scored about 68% against a 67% "always spoof" baseline on 84 handheld recordings.
+- **Telling a still face from paper or a screen.** Handheld, the echo from a face 30 cm away is about 30 dB below the direct sound and sits in clutter from the hand, arm and room. A classifier on echo strength and movement profiles scored about 68% against a 67% "always spoof" baseline on 84 handheld recordings.
 - **Empty-room calibration.** Subtracting a recording taken with nothing in front of the phone fails handheld, because the hand within 15 cm of the speaker changes from one tap to the next.
 - **Breathing and pulse handheld.** With the phone propped up, the echo phase tracked face motion of 2 to 4 mm against a background stable to 0.3 mm. Handheld, the phone's own movement is 10 to 50 times larger. This matches what SonarGuard2 reports about lip motion being too weak and moving to whole-face motion.
 
@@ -66,7 +66,7 @@ An experiment with the front camera, kept out of the main check. The question: w
 **Method.**
 
 1. During a recording, the front camera runs MediaPipe Face Landmarker in the browser (about 30 fps on the iPhone tested). Each frame is stamped with `performance.now()`, the same clock as the chirp schedule and the motion sensors, plus the frame's capture time from `requestVideoFrameCallback`.
-2. Face size per frame is the mean of three rigid landmark spans in pixels: the outer eye corners, the nose bridge to the chin, and the face edges. Rigid spans are used so expressions don't change the size, and three are averaged so a head turn doesn't fake a size change.
+2. Face size per frame is the mean of three rigid landmark spans in pixels: the outer eye corners, the nose bridge to the bottom of the chin, and the face edges. Rigid spans are used so expressions don't change the size, and three are averaged so a head turn doesn't fake a size change.
 3. The log of face size is resampled onto the chirp times (20 per second) and differentiated. The rate of change of log size is the relative approach speed seen by the camera, with no need to know the face's real size or distance.
 4. The echo side is the power-weighted echo velocity in the 15 to 50 cm zone, from echo phase change between chirps, **before** the phone's motion is subtracted (the camera also sees phone and face motion combined).
 5. Both signals are band-passed to 0.3 to 3 Hz, and their normalised cross-correlation is computed with the camera signal shifted from -50 to +300 ms to absorb the delay between camera capture and audio. The score is the highest positive correlation: approaching on camera must match approaching in the echo.
@@ -153,12 +153,6 @@ Collapsed at the bottom of the page:
 - M. Zhou et al., "Securing Face Liveness Detection on Mobile Devices Using Unforgeable Lip Motion Patterns," IEEE TMC 2024 (FaceLip).
 - X. Zhang et al., "SonarGuard2: Ultrasonic Face Liveness Detection Based on Adaptive Doppler Effect Feature Extraction," Interspeech 2025.
 - W. Wang, A. X. Liu and K. Sun, "Device-free Gesture Tracking Using Acoustic Signals" (LLAP), MobiCom 2016, for phase-based motion tracking with phones.
-
-This project is an independent implementation.
-
-## Contributing
-
-Issues and pull requests are welcome, especially results from devices and people that haven't been tested. Include the device, browser and OS version. **Save JSON** gives a file with the recording, parameters and motion data, but note that it is a raw audio recording of the room at that time.
 
 ## License
 
